@@ -2,14 +2,15 @@
 name: thevoid
 description: >-
   Operate Roleplay Discord servers as a Control Room using the `theVoid` CLI
-  (REST API v10, stdlib-only, Least-Privilege). ACTIVATE when bootstrapping,
-  auditing, managing channels/access, or syncing `[IC]` roleplay logs into an
-  `rp-mirror--<server-slug>` repository.
+  (REST API v10, stdlib-only base, Least-Privilege) and its optional
+  `theVoid daemon` Gateway runtime (`theVoid[daemon]`). ACTIVATE when
+  bootstrapping, auditing, managing channels/access, syncing `[IC]` roleplay
+  logs into an `rp-mirror--<server-slug>` repository, or operating live events.
 ---
 
 # `theVoid` — Discord Roleplay Control Room
 
-Operate multiple Roleplay Discord servers over **Discord REST API v10** with strict Least-Privilege (`docs/adr/0001`), binary `[IC]`/`[OOC]` separation (`docs/adr/0002`), and inspection-first self-bootstrap (`docs/adr/0003`).
+Operate multiple Roleplay Discord servers over **Discord REST API v10** with strict Least-Privilege (`docs/adr/0001`), binary `[IC]`/`[OOC]` separation (`docs/adr/0002`), inspection-first self-bootstrap (`docs/adr/0003`), and an optional lightweight Gateway v10 daemon (`docs/adr/0004`). The base CLI remains 100% stdlib-only (`dependencies = []`); the daemon runtime is installed separately via `pip install 'theVoid[daemon]'` (`websockets`) and runs outbound-only with `intents = 0` by default.
 
 > [!IMPORTANT]
 > Never print, log, or commit `DISCORD_BOT_TOKEN` or any credential value. All secrets live exclusively in `~/.config/thevoid/<server-slug>.env` with mode `0600`.
@@ -66,3 +67,5 @@ Operate multiple Roleplay Discord servers over **Discord REST API v10** with str
   ```bash
   theVoid sync && theVoid mirror-sync
   ```
+- **Optional live Gateway daemon (`docs/adr/0004`):**
+  Install `pip install 'theVoid[daemon]'`, then run `theVoid daemon` from the server directory using the same `.thevoid.json` and `0600` credential file. It requires no inbound ports, does not accept token flags, redacts secrets from errors, and shuts down cleanly on `SIGTERM`/`SIGINT`.

@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from thevoid.cli import main
 from thevoid.commands import build_invite_url, build_status
+from thevoid.gateway import GatewayError
 from thevoid.permissions import LEAST_PRIVILEGE
 
 
@@ -191,6 +193,102 @@ class InviteUrlTests(TempWorkspace):
         self.assertEqual(payload["scopes"], ["bot", "applications.commands"])
         self.assertEqual(payload["permissions"], str(LEAST_PRIVILEGE))
         self.assertIn("applications.commands", out.getvalue())
+
+
+class DaemonTests(TempWorkspace):
+    def _run_cli(self, argv):
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_daemon_clean_shutdown_returns_zero_without_secret(self):
+        self.write_manifest()
+        self.write_env()
+        instances = []
+
+        class FakeGateway:
+            def __init__(self, client, bot_token):
+                self.client = client
+                self.bot_token = bot_token
+                self.stop_calls = 0
+                instances.append(self)
+
+            async def run(self):
+                return None
+
+            def stop(self):
+                self.stop_calls += 1
+
+        with mock.patch("thevoid.cli.GatewayClient", FakeGateway):
+            code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(instances), 1)
+        self.assertEqual(instances[0].bot_token, "very-secret-token")
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def test_daemon_gateway_error_returns_one_without_secret(self):
+        self.write_manifest()
+        self.write_env()
+
+        class FailingGateway:
+            def __init__(self, client, bot_token):
+                pass
+
+            async def run(self):
+                raise GatewayError("gateway failure")
+
+            def stop(self):
+                pass
+
+        with mock.patch("thevoid.cli.GatewayClient", FailingGateway):
+            code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 1)
+        self.assertIn("gateway failure", err)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def test_daemon_rejects_insecure_credentials_before_starting(self):
+        self.write_manifest()
+        self.write_env(mode=0o644)
+        with mock.patch("thevoid.cli.GatewayClient") as gateway_cls:
+            code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 1)
+        self.assertIn("expected 0600", err)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+        gateway_cls.assert_not_called()
+
+    def test_daemon_missing_manifest_returns_one(self):
+        code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 1)
+        self.assertIn("manifest not found", err)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def test_daemon_missing_websockets_dependency_returns_actionable_error(self):
+        self.write_manifest()
+        self.write_env()
+
+        class DiscoveryClient:
+            def __init__(self, token):
+                self.token = token
+
+            def get_gateway_bot(self):
+                return {
+                    "url": "wss://gateway.test",
+                    "session_start_limit": {"remaining": 1, "reset_after": 1000},
+                }
+
+        with mock.patch("thevoid.cli.DiscordClient", DiscoveryClient):
+            with mock.patch.dict(sys.modules, {"websockets": None}):
+                code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 1)
+        self.assertIn("pip install 'theVoid[daemon]'", err)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
 
 
 if __name__ == "__main__":

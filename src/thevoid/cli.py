@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import signal
 import sys
 from typing import Any, Sequence
 
@@ -30,6 +32,7 @@ from thevoid.commands import (
 from thevoid.config import ConfigError, credentials_path, resolve_manifest_path
 from thevoid.discord_client import DiscordAPIError, DiscordClient
 from thevoid.doctor import DoctorReport, credential_check, format_report, run_doctor
+from thevoid.gateway import GatewayClient, GatewayError
 from thevoid.sync import SyncError, mirror_sync, run_sync
 
 
@@ -119,6 +122,11 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--skip-mirror", dest="skip_mirror", action="store_true")
 
     subparsers.add_parser("sync", help="extract [IC] messages (never fetching [OOC] channels)")
+
+    subparsers.add_parser(
+        "daemon",
+        help="run the optional Discord Gateway v10 daemon (requires theVoid[daemon])",
+    )
 
     subparsers.add_parser(
         "mirror-sync", help="commit and push new [IC] mirror changes to main"
@@ -242,6 +250,31 @@ def _handle_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _run_daemon(gateway: Any) -> None:
+    loop = asyncio.get_running_loop()
+    installed: list[signal.Signals] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, gateway.stop)
+            installed.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
+    try:
+        await gateway.run()
+    finally:
+        for sig in installed:
+            loop.remove_signal_handler(sig)
+
+
+def _handle_daemon(args: argparse.Namespace) -> int:
+    manifest = require_manifest(args.manifest)
+    credentials = require_credentials(manifest)
+    client = DiscordClient(credentials.bot_token)
+    gateway = GatewayClient(client, credentials.bot_token)
+    asyncio.run(_run_daemon(gateway))
+    return 0
+
+
 def _handle_mirror_sync(args: argparse.Namespace) -> int:
     manifest = require_manifest(args.manifest)
     result = mirror_sync(manifest)
@@ -323,6 +356,9 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "mirror-sync":
         return _handle_mirror_sync(args)
 
+    if args.command == "daemon":
+        return _handle_daemon(args)
+
     raise ConfigError("no command provided; run `theVoid --help`")
 
 
@@ -334,7 +370,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return _dispatch(args)
-    except (ConfigError, ChannelError, DiscordAPIError, SyncError, ValueError) as exc:
+    except (ConfigError, ChannelError, DiscordAPIError, GatewayError, SyncError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
