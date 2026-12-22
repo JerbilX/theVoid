@@ -1,0 +1,89 @@
+# 0001 — Least-Privilege Discord Control Plane
+
+- **Status:** Accepted
+- **Date:** 2026-12-21
+- **Deciders:** Project Architect, Staff Engineer
+
+## Context and Problem Statement
+
+`theVoid` administers multiple Roleplay Discord servers over Discord REST API v10. Granting the bot `Administrator` is the simplest way to bootstrap channels, roles, and messages, but it violates the product principle of Least-Privilege and turns any credential leak into total server compromise. At the same time, the control plane needs a clear human authority and an anti-lockout protocol so that removing `Administrator` never leaves the server unmanageable.
+
+How should human authority and bot permissions be modeled so the bot can operate channels, roles, messages, and threads without ever holding `Administrator`?
+
+## Decision Drivers
+
+- Least-Privilege as a hard security invariant.
+- Zero lockout risk during setup and permission changes.
+- Predictable, auditable permission bitmask built from named constants.
+- Compatibility with future Slash Commands (`v0.2.0`) without a later re-authorization.
+
+## Considered Options
+
+1. Grant the bot `Administrator`.
+2. Grant the bot a named high role with an explicit Least-Privilege bitmask.
+3. Use per-channel overrides only, with no server-level role.
+
+## Decision Outcome
+
+Chosen option 2, because it preserves a single auditable role for the bot, keeps permission checks explicit, and supports automatic per-channel injection where access must be guaranteed.
+
+### Human Authority
+
+- The server has a single human administrator identity, `owner_id`, used as a break-glass account.
+- Human operators do **not** hold `Administrator`; they operate the server exclusively through `theVoid`.
+- `owner_id` is the only human allowed to grant or revoke `Administrator` and to approve the final removal of the human `Administrator` path after `doctor` certification.
+
+### Bot Role Permissions (Least-Privilege Bitmask)
+
+The bot uses a dedicated server role without `Administrator`. The bitmask is computed from named constants, never magic numbers, and includes thread/forum support via the thread permissions.
+
+| Constant | Bit | Value |
+| --- | --- | --- |
+| `MANAGE_CHANNELS` | 4 | `16` |
+| `VIEW_CHANNEL` | 10 | `1024` |
+| `SEND_MESSAGES` | 11 | `2048` |
+| `MANAGE_MESSAGES` | 13 | `8192` |
+| `EMBED_LINKS` | 14 | `16384` |
+| `READ_MESSAGE_HISTORY` | 16 | `65536` |
+| `CHANGE_NICKNAME` | 26 | `67108864` |
+| `MANAGE_ROLES` | 28 | `268435456` |
+| `MANAGE_THREADS` | 34 | `17179869184` |
+| `SEND_MESSAGES_IN_THREADS` | 38 | `274877906944` |
+
+Aggregate Least-Privilege mask: `292393413648`.
+
+### Auto-Injection of Bot Overwrites
+
+When creating a restricted category or channel, the bot automatically injects its own member overwrite into `permission_overwrites` (`VIEW_CHANNEL`, `SEND_MESSAGES`, `READ_MESSAGE_HISTORY`, and thread equivalents as applicable). This guarantees the control plane never loses access to rooms it manages, even when `@everyone` is denied.
+
+### Discord Developer Portal Contract
+
+- `bot_public == false` (private bot, installed only by the owner).
+- Privileged Gateway Intents enabled:
+  - `Message Content Intent` — required to inspect `[IC]`/`[OOC]` text and prefixes.
+  - `Server Members Intent` — required for REST member auditing of roles such as `Administrator`.
+- `install_params`:
+  - `scopes: ["bot", "applications.commands"]` — `applications.commands` anticipates the Slash Commands of `v0.2.0` to avoid a later re-authorization.
+  - `permissions`: the Least-Privilege bitmask above.
+
+### Anti-Lockout Protocol
+
+1. The bot role must be positioned **above** every role it manages and **below** the `owner_id` role in the hierarchy.
+2. `theVoid doctor` certifies permissions, intents, scan capability, and role hierarchy before any human `Administrator` permission is removed.
+3. Operators are onboarded under `theVoid` and the `owner_id` break-glass account is verified reachable before retiring the human `Administrator` path.
+4. If `doctor` reports a failing check, removal is blocked and the remediation steps in `docs/DISCORD_BOT_SETUP.md` apply.
+
+## Consequences
+
+### Positive
+
+- Compromise of bot credentials is bounded to explicit channel/role/message/thread operations.
+- Permission intent is readable in code through named constants.
+- Role hierarchy and `doctor` certification make lockout recoverable and predictable.
+- Slash Commands can ship in `v0.2.0` without re-inviting the bot.
+
+### Negative
+
+- The bot cannot perform operations outside its granted bitmask (e.g., deleting roles above it); those remain break-glass actions.
+- Role hierarchy must be maintained manually in Discord Server Settings.
+- Enabling Privileged Intents requires manual confirmation in the Developer Portal.
