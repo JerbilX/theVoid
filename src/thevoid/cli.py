@@ -33,6 +33,7 @@ from thevoid.config import ConfigError, credentials_path, resolve_manifest_path
 from thevoid.discord_client import DiscordAPIError, DiscordClient
 from thevoid.doctor import DoctorReport, credential_check, format_report, run_doctor
 from thevoid.gateway import GatewayClient, GatewayError
+from thevoid.slash_commands import SlashCommandError, sync_guild_commands
 from thevoid.sync import SyncError, mirror_sync, run_sync
 
 
@@ -122,6 +123,15 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--skip-mirror", dest="skip_mirror", action="store_true")
 
     subparsers.add_parser("sync", help="extract [IC] messages (never fetching [OOC] channels)")
+
+    commands_parser = subparsers.add_parser(
+        "commands", help="synchronize guild-scoped Slash Commands"
+    )
+    commands_sub = commands_parser.add_subparsers(dest="commands_action")
+    commands_sync = commands_sub.add_parser(
+        "sync", help="bulk overwrite guild Slash Commands for the manifest locale"
+    )
+    commands_sync.add_argument("--client-id", default=None)
 
     subparsers.add_parser(
         "daemon",
@@ -250,6 +260,26 @@ def _handle_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_commands(args: argparse.Namespace) -> int:
+    if args.commands_action != "sync":
+        raise SlashCommandError("commands requires an action: sync")
+    manifest, credentials, client = _api_client(args.manifest)
+    synced = sync_guild_commands(
+        client,
+        manifest,
+        credentials=credentials,
+        application_id=args.client_id,
+    )
+    names = ", ".join(
+        f"/{entry.get('name')}" for entry in synced if isinstance(entry, dict)
+    )
+    print(
+        f"synced {len(synced)} guild command(s) for guild {manifest.guild_id} "
+        f"({manifest.locale}): {names}"
+    )
+    return 0
+
+
 async def _run_daemon(gateway: Any) -> None:
     loop = asyncio.get_running_loop()
     installed: list[signal.Signals] = []
@@ -353,6 +383,9 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "sync":
         return _handle_sync(args)
 
+    if args.command == "commands":
+        return _handle_commands(args)
+
     if args.command == "mirror-sync":
         return _handle_mirror_sync(args)
 
@@ -370,7 +403,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return _dispatch(args)
-    except (ConfigError, ChannelError, DiscordAPIError, GatewayError, SyncError, ValueError) as exc:
+    except (
+        ConfigError,
+        ChannelError,
+        DiscordAPIError,
+        GatewayError,
+        SlashCommandError,
+        SyncError,
+        ValueError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

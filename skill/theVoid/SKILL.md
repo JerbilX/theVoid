@@ -68,4 +68,4 @@ Operate multiple Roleplay Discord servers over **Discord REST API v10** with str
   theVoid sync && theVoid mirror-sync
   ```
 - **Optional live Gateway daemon (`docs/adr/0004`):**
-  Install `pip install 'theVoid[daemon]'`, then run `theVoid daemon` from the server directory using the same `.thevoid.json` and `0600` credential file. It requires no inbound ports, does not accept token flags, redacts secrets from errors, and shuts down cleanly on `SIGTERM`/`SIGINT`.
+  Install `pip install 'theVoid[daemon]'`, then register the guild-scoped Slash Commands with `theVoid commands sync [--client-id <application-id>]` (bulk overwrite, localized via manifest `en`/`es`), and run `theVoid daemon` from the server directory using the same `.thevoid.json` and `0600` credential file. It requires no inbound ports, does not accept token flags, redacts secrets from errors, and shuts down cleanly on `SIGTERM`/`SIGINT`.
