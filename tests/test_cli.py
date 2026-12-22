@@ -214,7 +214,12 @@ class DaemonTests(TempWorkspace):
                 self.client = client
                 self.bot_token = bot_token
                 self.stop_calls = 0
+                self.handlers = {}
                 instances.append(self)
+
+            def on(self, event_name, handler):
+                self.handlers.setdefault(event_name, []).append(handler)
+                return handler
 
             async def run(self):
                 return None
@@ -227,6 +232,7 @@ class DaemonTests(TempWorkspace):
         self.assertEqual(code, 0)
         self.assertEqual(len(instances), 1)
         self.assertEqual(instances[0].bot_token, "very-secret-token")
+        self.assertIn("INTERACTION_CREATE", instances[0].handlers)
         self.assertNotIn("very-secret-token", out)
         self.assertNotIn("very-secret-token", err)
 
@@ -236,7 +242,11 @@ class DaemonTests(TempWorkspace):
 
         class FailingGateway:
             def __init__(self, client, bot_token):
-                pass
+                self.handlers = {}
+
+            def on(self, event_name, handler):
+                self.handlers.setdefault(event_name, []).append(handler)
+                return handler
 
             async def run(self):
                 raise GatewayError("gateway failure")
