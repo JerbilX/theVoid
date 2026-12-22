@@ -227,6 +227,16 @@ class DiscordClient:
     def get_current_application(self) -> dict[str, Any]:
         return self.request("GET", "/applications/@me")
 
+    def get_gateway_bot(self) -> dict[str, Any]:
+        response = self.request("GET", "/gateway/bot")
+        if not isinstance(response, dict):
+            raise DiscordAPIError(
+                "gateway bot response must be a JSON object",
+                method="GET",
+                path="/gateway/bot",
+            )
+        return response
+
     def modify_current_application(
         self,
         *,

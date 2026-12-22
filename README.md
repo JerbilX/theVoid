@@ -1,10 +1,11 @@
 # theVoid
 
-Reusable CLI and Antigravity Skill (Ecosystem **Executors** layer) to operate multiple Roleplay Discord servers as a **Control Room** over **Discord REST API v10** (direct HTTPS, zero persistent WebSockets/daemons).
+Reusable CLI and Antigravity Skill (Ecosystem **Executors** layer) to operate multiple Roleplay Discord servers as a **Control Room** over **Discord REST API v10**, with an optional lightweight Gateway v10 daemon (`theVoid daemon`) for live Slash Commands and server events.
 
 ## Architecture
 
-- **CLI:** `theVoid` (Python `>=3.11`, stdlib-only, `dependencies = []`)
+- **Core CLI:** `theVoid` (Python `>=3.11`, stdlib-only, `dependencies = []`)
+- **Optional daemon runtime:** `theVoid daemon` (`pip install 'theVoid[daemon]'`, WebSocket transport via `websockets`) implements the lightweight outbound-only Discord Gateway v10 loop from `docs/adr/0004-lightweight-gateway-daemon-runtime.md` while keeping the base CLI dependency-free.
 - **Skill:** `skill/theVoid/SKILL.md`
 - **Multi-server by design:** Public per-server manifest `.thevoid.json` (no secrets), credentials stored in `~/.config/thevoid/<server-slug>.env` (`0600`), local CLI state in `~/.local/state/thevoid/`.
 - **3-Layer Data Model:** Live Discord Server -> `[IC]` Roleplay Mirror (`JerbilX/rp-mirror--<server-slug>`, public by default) -> Public Web/RP Repo.
@@ -14,6 +15,8 @@ Reusable CLI and Antigravity Skill (Ecosystem **Executors** layer) to operate mu
 ```bash
 pip install -e .
 theVoid --version
+# Optional daemon runtime (Gateway v10):
+pip install -e '.[daemon]'
 ```
 
 ## Quick Start
@@ -22,12 +25,13 @@ theVoid --version
 2. Run `theVoid status --json` to inspect existing manifests, credentials, and mirror status.
 3. Bootstrap a server with `theVoid init`, verify with `theVoid doctor`, and manage bot identity with `theVoid bot-profile`.
 4. Operate channels, restricted room access, and `[IC]` mirrors via `theVoid channel`, `theVoid access`, `theVoid sync`, and `theVoid mirror-sync`.
+5. Run the optional live Gateway runtime (requires `theVoid[daemon]`) with `theVoid daemon`; it reuses the same manifest and `0600` credential file and traps `SIGTERM`/`SIGINT` for a clean shutdown.
 
 ## Documentation
 
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Product vision and milestones (`v0.1.0`–`v0.5.0`).
 - [docs/DISCORD_BOT_SETUP.md](docs/DISCORD_BOT_SETUP.md) — Official Discord Developer Portal checklist.
-- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0003`).
+- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0004`).
 - [CHANGELOG.md](CHANGELOG.md) — Release history (Keep a Changelog / SemVer).
 
 ## Status
