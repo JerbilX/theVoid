@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Iterable
+from types import MappingProxyType
+from typing import Any, Iterable, Mapping
 
 from thevoid.config import Manifest
 from thevoid.permissions import BOT_OVERWRITE_ALLOW, VIEW_CHANNEL
@@ -35,6 +36,81 @@ PINNED_NOTICES = {
         ),
     },
 }
+
+IC_TEMPLATE_KEYS = ("scene", "tavern", "plot")
+IC_TEMPLATES = MappingProxyType(
+    {
+        "scene": MappingProxyType(
+            {
+                "default_restricted": False,
+                "topic": MappingProxyType(
+                    {
+                        "en": "General roleplay scene",
+                        "es": "Escena general de rol",
+                    }
+                ),
+                "guide": MappingProxyType(
+                    {
+                        "en": (
+                            "Open scene for shared roleplay; use `[OOC]` for "
+                            "out-of-character notes."
+                        ),
+                        "es": (
+                            "Escena abierta para roleplay compartido; usá `[OOC]` "
+                            "para notas fuera de personaje."
+                        ),
+                    }
+                ),
+            }
+        ),
+        "tavern": MappingProxyType(
+            {
+                "default_restricted": False,
+                "topic": MappingProxyType(
+                    {
+                        "en": "Tavern and social meeting point",
+                        "es": "Taberna y punto de encuentro social",
+                    }
+                ),
+                "guide": MappingProxyType(
+                    {
+                        "en": (
+                            "Social hub for casual encounters; use `[OOC]` for "
+                            "out-of-character coordination."
+                        ),
+                        "es": (
+                            "Punto de encuentro para escenas casuales; usá `[OOC]` "
+                            "para coordinación fuera de personaje."
+                        ),
+                    }
+                ),
+            }
+        ),
+        "plot": MappingProxyType(
+            {
+                "default_restricted": True,
+                "topic": MappingProxyType(
+                    {
+                        "en": "Private plot and closed scene",
+                        "es": "Trama privada y escena cerrada",
+                    }
+                ),
+                "guide": MappingProxyType(
+                    {
+                        "en": (
+                            "Closed storyline room for invited players; use `[OOC]` "
+                            "for out-of-character coordination."
+                        ),
+                        "es": (
+                            "Sala de trama cerrada para jugadores invitados; usá `[OOC]` "
+                            "para coordinación fuera de personaje."
+                        ),
+                    }
+                ),
+            }
+        ),
+    }
+)
 
 
 class ChannelError(Exception):
@@ -77,6 +153,81 @@ def notice_text(locale: str, mark: str) -> str:
             f"unsupported locale {locale!r}; expected one of {tuple(PINNED_NOTICES)}"
         )
     return PINNED_NOTICES[locale][normalized_mark]
+
+
+def list_ic_templates() -> list[str]:
+    return list(IC_TEMPLATES)
+
+
+def _template_text(
+    entry: Mapping[str, Any],
+    fields: tuple[str, ...],
+    locale: str,
+    template_key: str,
+) -> str:
+    locale_block = entry.get(locale)
+    candidates: list[Any] = []
+    if isinstance(locale_block, Mapping):
+        candidates.extend(
+            locale_block[field] for field in fields if field in locale_block
+        )
+    for field in fields:
+        field_block = entry.get(field)
+        if isinstance(field_block, Mapping) and locale in field_block:
+            candidates.append(field_block[locale])
+    for value in candidates:
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ChannelError(
+                f"template {template_key!r} field for locale {locale!r} must be a non-empty string"
+            )
+        return value.strip()
+    raise ChannelError(
+        f"template {template_key!r} is missing localized content for locale {locale!r}"
+    )
+
+
+def resolve_ic_template(
+    template_key: str,
+    locale: str,
+    *,
+    topic: str | None = None,
+    templates: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not isinstance(template_key, str) or not template_key.strip():
+        raise ChannelError("template key must be a non-empty string")
+    if not isinstance(locale, str) or locale not in PINNED_NOTICES:
+        raise ChannelError(
+            f"unsupported locale {locale!r}; expected one of {tuple(PINNED_NOTICES)}"
+        )
+    catalog = IC_TEMPLATES if templates is None else templates
+    if not isinstance(catalog, Mapping):
+        raise ChannelError("templates must be a mapping of template keys to definitions")
+    key = template_key.strip()
+    if key not in catalog:
+        raise ChannelError(
+            f"unknown IC template {template_key!r}; expected one of {tuple(catalog)}"
+        )
+    entry = catalog[key]
+    if not isinstance(entry, Mapping):
+        raise ChannelError(f"IC template {key!r} must be a mapping")
+    default_restricted = entry.get("default_restricted", False)
+    if not isinstance(default_restricted, bool):
+        raise ChannelError(
+            f"IC template {key!r} default_restricted must be a boolean"
+        )
+    context = _template_text(entry, ("topic", "context"), locale, key)
+    guide = _template_text(entry, ("guide", "notice"), locale, key)
+    if topic is not None and not isinstance(topic, str):
+        raise ChannelError("channel topic must be a string")
+    custom_topic = (topic or "").strip()
+    combined_topic = f"{context} — {custom_topic}" if custom_topic else context
+    return {
+        "topic": apply_mark_to_topic("ic", combined_topic),
+        "notice": f"{notice_text(locale, 'ic')} {guide}",
+        "default_restricted": default_restricted,
+    }
 
 
 def parse_topic_mark(topic: str | None) -> str | None:
@@ -192,8 +343,16 @@ def _channel_id_from_response(channel: dict[str, Any]) -> str:
     return str(channel["id"])
 
 
-def _publish_pinned_notice(client: Any, channel_id: str, locale: str, mark: str) -> None:
-    message = client.create_message(channel_id, notice_text(locale, mark))
+def _publish_pinned_notice(
+    client: Any,
+    channel_id: str,
+    locale: str,
+    mark: str,
+    *,
+    notice: str | None = None,
+) -> None:
+    text = notice if notice is not None else notice_text(locale, mark)
+    message = client.create_message(channel_id, text)
     if not isinstance(message, dict) or not message.get("id"):
         raise ChannelError(
             f"pinned notice creation for channel {channel_id} returned no message id: {message!r}"
@@ -230,8 +389,10 @@ def create_managed_channel(
     channel_type: str = "text",
     category_id: str | None = None,
     topic: str | None = None,
-    restricted: bool = False,
+    restricted: bool | None = None,
     allow_user_ids: Iterable[str] = (),
+    template: str | None = None,
+    templates: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     guild_id = manifest.guild_id
     if not guild_id:
@@ -246,8 +407,30 @@ def create_managed_channel(
         raise ChannelError(
             f"unsupported channel type {channel_type!r}; expected one of {tuple(CHANNEL_TYPES)}"
         )
+    resolved_template: dict[str, Any] | None = None
+    if template is not None:
+        if normalized_mark != "ic":
+            raise ChannelError("channel template requires mark 'ic'")
+        if normalized_type != "text":
+            raise ChannelError(
+                f"channel template requires channel_type 'text'; got {channel_type!r}"
+            )
+        resolved_template = resolve_ic_template(
+            template,
+            manifest.locale,
+            topic=topic,
+            templates=templates,
+        )
     invited = [str(user_id).strip() for user_id in allow_user_ids if str(user_id).strip()]
-    is_restricted = restricted or bool(invited)
+    if restricted is None:
+        default_restricted = (
+            resolved_template["default_restricted"]
+            if resolved_template is not None
+            else False
+        )
+    else:
+        default_restricted = restricted
+    is_restricted = bool(default_restricted) or bool(invited)
     bot_id = _bot_user_id(client)
 
     overwrites: list[dict[str, Any]] = []
@@ -278,6 +461,8 @@ def create_managed_channel(
         payload["name"] = _tagged_name(name, normalized_mark)
     elif normalized_type == "voice":
         payload["name"] = _tagged_name(name, normalized_mark)
+    elif resolved_template is not None:
+        payload["topic"] = resolved_template["topic"]
     else:
         payload["topic"] = apply_mark_to_topic(normalized_mark, topic)
     if category_id:
@@ -288,7 +473,13 @@ def create_managed_channel(
     created = client.create_channel(guild_id, payload)
     channel_id = _channel_id_from_response(created)
     if normalized_type == "text":
-        _publish_pinned_notice(client, channel_id, manifest.locale, normalized_mark)
+        _publish_pinned_notice(
+            client,
+            channel_id,
+            manifest.locale,
+            normalized_mark,
+            notice=resolved_template["notice"] if resolved_template is not None else None,
+        )
     return created
 
 
