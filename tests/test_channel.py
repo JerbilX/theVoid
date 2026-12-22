@@ -3,11 +3,14 @@ from pathlib import Path
 
 from thevoid.channels import (
     ChannelError,
+    IC_TEMPLATES,
     apply_mark_to_topic,
     create_managed_channel,
+    list_ic_templates,
     mark_managed_channel,
     notice_text,
     parse_topic_mark,
+    resolve_ic_template,
 )
 from thevoid.config import Manifest
 from thevoid.permissions import (
@@ -192,6 +195,256 @@ class ChannelCreationTests(unittest.TestCase):
         self.assertEqual(client.created, [])
         with self.assertRaisesRegex(ChannelError, "unsupported locale"):
             notice_text("fr", "ic")
+
+
+class ICChannelTemplateTests(unittest.TestCase):
+    def test_catalog_exposes_canonical_keys_and_is_immutable(self):
+        self.assertEqual(list_ic_templates(), ["scene", "tavern", "plot"])
+        self.assertEqual(tuple(IC_TEMPLATES), ("scene", "tavern", "plot"))
+        with self.assertRaises(TypeError):
+            IC_TEMPLATES["scene"] = {}
+
+    def test_resolve_templates_in_en_and_es(self):
+        expected_context = {
+            "en": {
+                "scene": "General roleplay scene",
+                "tavern": "Tavern and social meeting point",
+                "plot": "Private plot and closed scene",
+            },
+            "es": {
+                "scene": "Escena general de rol",
+                "tavern": "Taberna y punto de encuentro social",
+                "plot": "Trama privada y escena cerrada",
+            },
+        }
+        expected_restricted = {"scene": False, "tavern": False, "plot": True}
+        for locale in ("en", "es"):
+            for key in ("scene", "tavern", "plot"):
+                with self.subTest(locale=locale, key=key):
+                    result = resolve_ic_template(key, locale)
+                    self.assertEqual(result["topic"], f"[IC] {expected_context[locale][key]}")
+                    self.assertIn("[IC]", result["notice"])
+                    self.assertIn("In-Character", result["notice"])
+                    if locale == "en":
+                        self.assertIn("use `[OOC]`", result["notice"])
+                    else:
+                        self.assertIn("usá `[OOC]`", result["notice"])
+                    self.assertEqual(
+                        result["default_restricted"], expected_restricted[key]
+                    )
+
+    def test_resolve_combines_custom_topic_after_template_context(self):
+        result = resolve_ic_template("scene", "en", topic="  Sala de rol  ")
+        self.assertEqual(
+            result["topic"],
+            "[IC] General roleplay scene — Sala de rol",
+        )
+        self.assertEqual(result["topic"].count("[IC]"), 1)
+
+    def test_custom_catalog_extends_without_mutating_global_catalog(self):
+        custom_templates = {
+            "duel": {
+                "default_restricted": True,
+                "topic": {"en": "Duel arena", "es": "Arena de duelo"},
+                "guide": {"en": "Honor duel.", "es": "Duelo de honor."},
+            }
+        }
+        result = resolve_ic_template("duel", "es", templates=custom_templates)
+        self.assertEqual(result["topic"], "[IC] Arena de duelo")
+        self.assertIn("Duelo de honor.", result["notice"])
+        self.assertTrue(result["default_restricted"])
+        self.assertNotIn("duel", list_ic_templates())
+        self.assertNotIn("duel", IC_TEMPLATES)
+
+    def test_resolve_rejects_unknown_empty_key_and_invalid_locale(self):
+        with self.assertRaisesRegex(ChannelError, "unknown IC template"):
+            resolve_ic_template("missing", "en")
+        with self.assertRaisesRegex(ChannelError, "non-empty"):
+            resolve_ic_template("", "en")
+        with self.assertRaisesRegex(ChannelError, "non-empty"):
+            resolve_ic_template("   ", "en")
+        with self.assertRaisesRegex(ChannelError, "unsupported locale"):
+            resolve_ic_template("scene", "fr")
+
+    def test_resolve_rejects_topic_exceeding_discord_limit(self):
+        with self.assertRaisesRegex(ChannelError, "1024"):
+            resolve_ic_template("scene", "en", topic="x" * 1024)
+
+
+class TemplateChannelCreationTests(unittest.TestCase):
+    def test_scene_template_en_creates_dual_mark_and_bot_overwrite(self):
+        client = FakeChannelClient()
+        create_managed_channel(
+            client,
+            make_manifest(locale="en"),
+            name="roleplay",
+            mark="ic",
+            template="scene",
+            topic="Sala de rol",
+        )
+        _, payload = client.created[0]
+        self.assertEqual(
+            payload["topic"], "[IC] General roleplay scene — Sala de rol"
+        )
+        bot_overwrite = overwrite_for(payload["permission_overwrites"], "bot1", 1)
+        self.assertIsNotNone(bot_overwrite)
+        self.assertEqual(int(bot_overwrite["allow"]), EXPECTED_BOT_ALLOW)
+        self.assertIsNone(overwrite_for(payload["permission_overwrites"], "guild1", 0))
+        self.assertEqual(len(client.messages), 1)
+        self.assertIn("[IC]", client.messages[0][1])
+        self.assertIn("In-Character", client.messages[0][1])
+        self.assertIn("Open scene for shared roleplay", client.messages[0][1])
+        self.assertEqual(client.pinned, [("chan1", "msg1")])
+
+    def test_tavern_template_es_publishes_localized_pinned_notice(self):
+        client = FakeChannelClient()
+        create_managed_channel(
+            client,
+            make_manifest(locale="es"),
+            name="mesa",
+            mark="ic",
+            template="tavern",
+        )
+        _, payload = client.created[0]
+        self.assertEqual(payload["topic"], "[IC] Taberna y punto de encuentro social")
+        notice = client.messages[0][1]
+        self.assertIn("[IC]", notice)
+        self.assertIn("Mantené el roleplay en personaje", notice)
+        self.assertIn("Punto de encuentro para escenas casuales", notice)
+        self.assertNotIn("Open scene for shared roleplay", notice)
+        self.assertEqual(client.pinned, [("chan1", "msg1")])
+
+    def test_plot_template_defaults_to_restricted_and_keeps_bot_overwrite(self):
+        client = FakeChannelClient()
+        create_managed_channel(
+            client,
+            make_manifest(locale="en"),
+            name="trama",
+            mark="ic",
+            template="plot",
+        )
+        _, payload = client.created[0]
+        overwrites = payload["permission_overwrites"]
+        everyone = overwrite_for(overwrites, "guild1", 0)
+        self.assertIsNotNone(everyone)
+        self.assertEqual(int(everyone["deny"]) & VIEW_CHANNEL, VIEW_CHANNEL)
+        self.assertEqual(int(everyone["allow"]) & VIEW_CHANNEL, 0)
+        bot_overwrite = overwrite_for(overwrites, "bot1", 1)
+        self.assertIsNotNone(bot_overwrite)
+        self.assertEqual(int(bot_overwrite["allow"]), EXPECTED_BOT_ALLOW)
+        self.assertEqual(payload["topic"], "[IC] Private plot and closed scene")
+        self.assertEqual(len(client.messages), 1)
+        self.assertEqual(client.pinned, [("chan1", "msg1")])
+
+    def test_explicit_restricted_override_wins_over_template_default(self):
+        public_client = FakeChannelClient()
+        create_managed_channel(
+            public_client,
+            make_manifest(),
+            name="trama-publica",
+            mark="ic",
+            template="plot",
+            restricted=False,
+        )
+        _, public_payload = public_client.created[0]
+        self.assertIsNone(
+            overwrite_for(public_payload["permission_overwrites"], "guild1", 0)
+        )
+        self.assertIsNotNone(
+            overwrite_for(public_payload["permission_overwrites"], "bot1", 1)
+        )
+
+        private_client = FakeChannelClient()
+        create_managed_channel(
+            private_client,
+            make_manifest(),
+            name="escena-privada",
+            mark="ic",
+            template="scene",
+            restricted=True,
+        )
+        _, private_payload = private_client.created[0]
+        everyone = overwrite_for(
+            private_payload["permission_overwrites"], "guild1", 0
+        )
+        self.assertIsNotNone(everyone)
+        self.assertEqual(int(everyone["deny"]) & VIEW_CHANNEL, VIEW_CHANNEL)
+        self.assertIsNotNone(
+            overwrite_for(private_payload["permission_overwrites"], "bot1", 1)
+        )
+
+    def test_create_with_custom_template_catalog(self):
+        client = FakeChannelClient()
+        custom_templates = {
+            "duel": {
+                "default_restricted": True,
+                "topic": {"en": "Duel arena", "es": "Arena de duelo"},
+                "guide": {"en": "Honor duel.", "es": "Duelo de honor."},
+            }
+        }
+        create_managed_channel(
+            client,
+            make_manifest(locale="es"),
+            name="duelo",
+            mark="ic",
+            template="duel",
+            templates=custom_templates,
+        )
+        _, payload = client.created[0]
+        self.assertEqual(payload["topic"], "[IC] Arena de duelo")
+        self.assertIn("Duelo de honor.", client.messages[0][1])
+        self.assertIsNotNone(overwrite_for(payload["permission_overwrites"], "guild1", 0))
+        self.assertIsNotNone(overwrite_for(payload["permission_overwrites"], "bot1", 1))
+
+    def test_template_errors_fail_loud_without_api_calls(self):
+        cases = [
+            (
+                {"mark": "ic", "template": "missing"},
+                "unknown IC template",
+            ),
+            (
+                {"mark": "ic", "template": ""},
+                "non-empty",
+            ),
+            (
+                {"mark": "ooc", "template": "scene"},
+                "requires mark 'ic'",
+            ),
+            (
+                {"mark": "ic", "template": "scene", "channel_type": "voice"},
+                "requires channel_type 'text'",
+            ),
+            (
+                {"mark": "ic", "template": "scene", "channel_type": "category"},
+                "requires channel_type 'text'",
+            ),
+        ]
+        for kwargs, pattern in cases:
+            with self.subTest(kwargs=kwargs):
+                client = FakeChannelClient()
+                with self.assertRaisesRegex(ChannelError, pattern):
+                    create_managed_channel(
+                        client,
+                        make_manifest(),
+                        name="room",
+                        **kwargs,
+                    )
+                self.assertEqual(client.created, [])
+                self.assertEqual(client.messages, [])
+                self.assertEqual(client.pinned, [])
+
+    def test_template_rejects_unsupported_manifest_locale(self):
+        client = FakeChannelClient()
+        with self.assertRaisesRegex(ChannelError, "unsupported locale"):
+            create_managed_channel(
+                client,
+                make_manifest(locale="fr"),
+                name="room",
+                mark="ic",
+                template="scene",
+            )
+        self.assertEqual(client.created, [])
+        self.assertEqual(client.messages, [])
 
 
 class MarkUpdateTests(unittest.TestCase):
