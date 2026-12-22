@@ -12,6 +12,12 @@ from thevoid import __version__
 API_BASE = "https://discord.com/api/v10"
 USER_AGENT = f"DiscordBot (theVoid, {__version__})"
 
+
+def _require_nonempty_str(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    return value
+
 _STATUS_HINTS = {
     401: "bot token rejected; verify DISCORD_BOT_TOKEN (docs/DISCORD_BOT_SETUP.md §1 Application Basics)",
     403: (
@@ -141,7 +147,7 @@ class DiscordClient:
         method: str,
         path: str,
         *,
-        payload: dict[str, Any] | None = None,
+        payload: dict[str, Any] | list[Any] | None = None,
         query: dict[str, Any] | None = None,
         auth: bool = True,
     ) -> Any:
@@ -226,6 +232,104 @@ class DiscordClient:
 
     def get_current_application(self) -> dict[str, Any]:
         return self.request("GET", "/applications/@me")
+
+    def _sanitize_interaction_error(self, exc: DiscordAPIError, token: str) -> DiscordAPIError:
+        def scrub(value: str | None) -> str | None:
+            if value is None or not token:
+                return value
+            return value.replace(token, "[redacted]")
+
+        return DiscordAPIError(
+            scrub(exc.message) or "Discord API request failed",
+            status=exc.status,
+            code=exc.code,
+            method=exc.method,
+            path=scrub(exc.path),
+        )
+
+    def bulk_overwrite_guild_commands(
+        self,
+        application_id: str,
+        guild_id: str,
+        commands: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        application_id = _require_nonempty_str(application_id, "application_id")
+        guild_id = _require_nonempty_str(guild_id, "guild_id")
+        if not isinstance(commands, list) or not commands:
+            raise ValueError("commands must be a non-empty list")
+        if any(not isinstance(command, dict) for command in commands):
+            raise ValueError("commands entries must be JSON objects")
+        path = f"/applications/{application_id}/guilds/{guild_id}/commands"
+        response = self.request("PUT", path, payload=commands)
+        if not isinstance(response, list):
+            raise DiscordAPIError(
+                "guild commands response must be a JSON array",
+                method="PUT",
+                path=path,
+            )
+        return response
+
+    def create_interaction_response(
+        self,
+        interaction_id: str,
+        interaction_token: str,
+        payload: dict[str, Any],
+    ) -> Any:
+        interaction_id = _require_nonempty_str(interaction_id, "interaction_id")
+        interaction_token = _require_nonempty_str(interaction_token, "interaction_token")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("interaction response payload must be a non-empty JSON object")
+        path = f"/interactions/{interaction_id}/{interaction_token}/callback"
+        try:
+            return self.request("POST", path, payload=payload, auth=False)
+        except DiscordAPIError as exc:
+            raise self._sanitize_interaction_error(exc, interaction_token) from None
+
+    def edit_original_interaction_response(
+        self,
+        application_id: str,
+        interaction_token: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        application_id = _require_nonempty_str(application_id, "application_id")
+        interaction_token = _require_nonempty_str(interaction_token, "interaction_token")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("original interaction response payload must be a non-empty JSON object")
+        path = f"/webhooks/{application_id}/{interaction_token}/messages/@original"
+        try:
+            response = self.request("PATCH", path, payload=payload, auth=False)
+        except DiscordAPIError as exc:
+            raise self._sanitize_interaction_error(exc, interaction_token) from None
+        if not isinstance(response, dict):
+            raise DiscordAPIError(
+                "original interaction response must be a JSON object",
+                method="PATCH",
+                path=path.replace(interaction_token, "[redacted]"),
+            )
+        return response
+
+    def create_followup_message(
+        self,
+        application_id: str,
+        interaction_token: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        application_id = _require_nonempty_str(application_id, "application_id")
+        interaction_token = _require_nonempty_str(interaction_token, "interaction_token")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("interaction follow-up payload must be a non-empty JSON object")
+        path = f"/webhooks/{application_id}/{interaction_token}"
+        try:
+            response = self.request("POST", path, payload=payload, auth=False)
+        except DiscordAPIError as exc:
+            raise self._sanitize_interaction_error(exc, interaction_token) from None
+        if not isinstance(response, dict):
+            raise DiscordAPIError(
+                "interaction follow-up response must be a JSON object",
+                method="POST",
+                path=path.replace(interaction_token, "[redacted]"),
+            )
+        return response
 
     def get_gateway_bot(self) -> dict[str, Any]:
         response = self.request("GET", "/gateway/bot")

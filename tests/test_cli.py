@@ -13,6 +13,7 @@ from thevoid.cli import main
 from thevoid.commands import build_invite_url, build_status
 from thevoid.gateway import GatewayError
 from thevoid.permissions import LEAST_PRIVILEGE
+from thevoid.slash_commands import SlashCommandError
 
 
 class TempWorkspace(unittest.TestCase):
@@ -287,6 +288,97 @@ class DaemonTests(TempWorkspace):
                 code, out, err = self._run_cli(["daemon"])
         self.assertEqual(code, 1)
         self.assertIn("pip install 'theVoid[daemon]'", err)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+
+class CommandsSyncCliTests(TempWorkspace):
+    def _run_cli(self, argv):
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def _patch_client(self):
+        calls = []
+
+        class FakeClient:
+            def __init__(self, token):
+                self.token = token
+
+            def bulk_overwrite_guild_commands(self, application_id, guild_id, commands):
+                calls.append((application_id, guild_id, commands))
+                return commands
+
+        patcher = mock.patch("thevoid.cli.DiscordClient", FakeClient)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def test_commands_sync_bulk_overwrites_with_credentials_application_id(self):
+        self.write_manifest()
+        self.write_env(
+            content="DISCORD_BOT_TOKEN=very-secret-token\nDISCORD_CLIENT_ID=555\n"
+        )
+        calls = self._patch_client()
+        code, out, err = self._run_cli(["commands", "sync"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(calls), 1)
+        application_id, guild_id, commands = calls[0]
+        self.assertEqual(application_id, "555")
+        self.assertEqual(guild_id, "100")
+        self.assertEqual([command["name"] for command in commands], ["create", "invite"])
+        self.assertIn("synced 2", out)
+        self.assertIn("/create", out)
+        self.assertIn("/invite", out)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def test_commands_sync_client_id_flag_overrides(self):
+        self.write_manifest()
+        self.write_env()
+        calls = self._patch_client()
+        code, out, err = self._run_cli(["commands", "sync", "--client-id", "999"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls[0][0], "999")
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def test_commands_sync_missing_guild_id_returns_one(self):
+        self.write_manifest(
+            {
+                "slug": "srv",
+                "name": "Server",
+                "client_id": "200",
+                "owner_id": "300",
+                "locale": "en",
+            }
+        )
+        self.write_env()
+        self._patch_client()
+        code, out, err = self._run_cli(["commands", "sync"])
+        self.assertEqual(code, 1)
+        self.assertIn("guild_id", err)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def test_commands_without_action_returns_one(self):
+        code, out, err = self._run_cli(["commands"])
+        self.assertEqual(code, 1)
+        self.assertIn("sync", err)
+
+    def test_commands_slash_command_error_is_handled_without_secret(self):
+        self.write_manifest()
+        self.write_env()
+        self._patch_client()
+        with mock.patch(
+            "thevoid.cli.sync_guild_commands",
+            side_effect=SlashCommandError("unsupported locale 'fr'"),
+        ):
+            code, out, err = self._run_cli(["commands", "sync"])
+        self.assertEqual(code, 1)
+        self.assertIn("unsupported locale", err)
         self.assertNotIn("very-secret-token", out)
         self.assertNotIn("very-secret-token", err)
 
