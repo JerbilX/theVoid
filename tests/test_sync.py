@@ -105,7 +105,7 @@ class SyncFilteringTests(SyncTestBase):
     def test_sync_filters_ooc_lines_and_never_fetches_ooc_channels(self):
         result = run_sync(self.manifest, self.client)
         self.assertEqual(result.messages_written, 2)
-        self.assertEqual(self.client.calls, [("1", None)])
+        self.assertEqual(self.client.calls, [("1", "0")])
         text = self.mirror_files_text()
         self.assertIn("Hola mundo", text)
         self.assertIn("Segunda linea IC", text)
@@ -121,6 +121,50 @@ class SyncFilteringTests(SyncTestBase):
         self.assertEqual(result.messages_written, 0)
         mirror = self.manifest.mirror_path
         self.assertFalse((mirror / "channels").exists())
+
+
+class DescendingPaginatedClient:
+    def __init__(self, items):
+        self.items = items
+        self.calls = []
+
+    def get_messages(self, channel_id, *, after=None):
+        self.calls.append(after)
+        after_id = int(after or 0)
+        remaining = sorted(
+            (item for item in self.items if int(item["id"]) > after_id),
+            key=lambda item: int(item["id"]),
+        )
+        chunk = remaining[:100]
+        return list(reversed(chunk))
+
+
+class SyncPaginationTests(SyncTestBase):
+    def test_descending_multi_page_history_is_complete_and_deduplicated(self):
+        items = [
+            {
+                "id": str(index),
+                "content": f"msg-{index:03d}",
+                "author": {"username": "Ana"},
+                "timestamp": f"t{index}",
+            }
+            for index in range(1, 151)
+        ]
+        client = DescendingPaginatedClient(items)
+
+        client.get_guild_channels = lambda guild_id: [
+            {"id": "1", "name": "[IC] RP", "type": 0, "topic": "[IC] RP"}
+        ]
+        result = run_sync(self.manifest, client)
+        self.assertEqual(client.calls, ["0", "100"])
+        self.assertEqual(result.messages_written, 150)
+        text = self.mirror_files_text()
+        self.assertEqual(text.count("### "), 150)
+        for index in range(1, 151):
+            self.assertEqual(text.count(f"msg-{index:03d}"), 1)
+        self.assertEqual(
+            json.loads(cursor_path("srv").read_text(encoding="utf-8")), {"1": "150"}
+        )
 
 
 class SyncCursorTests(SyncTestBase):

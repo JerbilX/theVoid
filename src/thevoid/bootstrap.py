@@ -137,6 +137,16 @@ def ensure_mirror(
             "visibility": manifest.mirror_visibility,
         }
     if (mirror_path / ".git").exists():
+        try:
+            _run_checked(
+                ["git", "-C", str(mirror_path), "remote", "get-url", "origin"],
+                runner=runner,
+            )
+        except ConfigError as exc:
+            raise ConfigError(
+                f"mirror repository {mirror_path} has no 'origin' remote; add it with "
+                f"`git -C {mirror_path} remote add origin <url>` and rerun init"
+            ) from exc
         return {
             "path": str(mirror_path),
             "action": "existing",

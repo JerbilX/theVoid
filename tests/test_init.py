@@ -182,6 +182,39 @@ class InitManifestAndCredentialsTests(InitTestBase):
 
 
 class InitMirrorTests(InitTestBase):
+    def test_existing_mirror_without_origin_fails_loud(self):
+        self.write_valid_env()
+        mirror = self.project / "rp-mirror--srv"
+        (mirror / ".git").mkdir(parents=True)
+        seen = []
+
+        def fake_run(command, **kwargs):
+            seen.append(command)
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="No such remote")
+
+        with mock.patch("thevoid.bootstrap.subprocess.run", side_effect=fake_run):
+            out = io.StringIO()
+            err = io.StringIO()
+            client = FakeBootstrapClient("token")
+            with mock.patch("thevoid.cli.DiscordClient", return_value=client):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = main(
+                        [
+                            "init",
+                            "--slug",
+                            "srv",
+                            "--guild-id",
+                            "100",
+                            "--client-id",
+                            "200",
+                            "--owner-id",
+                            "owner",
+                        ]
+                    )
+        self.assertEqual(code, 1)
+        self.assertIn("origin", err.getvalue())
+        self.assertEqual(seen[0][-2:], ["get-url", "origin"])
+
     def _fake_subprocess(self):
         calls = []
 

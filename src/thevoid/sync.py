@@ -101,29 +101,37 @@ def _message_sort_key(message: dict[str, Any]) -> tuple[int, str]:
         return 0, raw_id
 
 
+MESSAGES_PAGE_LIMIT = 100
+
+
 def _fetch_messages(client: Any, channel_id: str, after: str | None) -> list[dict[str, Any]]:
-    messages: list[dict[str, Any]] = []
-    cursor = after
+    # Discord returns messages newest-first even with `after`; paginate using the
+    # highest snowflake in each page and deduplicate overlaps before sorting.
+    collected: dict[str, dict[str, Any]] = {}
+    cursor = after if after else "0"
     while True:
-        if cursor:
-            page = client.get_messages(channel_id, after=cursor)
-        else:
-            page = client.get_messages(channel_id)
+        page = client.get_messages(channel_id, after=cursor)
         if page is None:
             page = []
         if not isinstance(page, list):
             raise SyncError(
                 f"GET /channels/{channel_id}/messages returned a non-list response"
             )
-        messages.extend(item for item in page if isinstance(item, dict))
-        if len(page) < 100:
+        page_items = [item for item in page if isinstance(item, dict)]
+        for item in page_items:
+            message_id = str(item.get("id", "")).strip()
+            if not message_id:
+                raise SyncError(
+                    f"GET /channels/{channel_id}/messages returned a message without id"
+                )
+            collected[message_id] = item
+        if len(page_items) < MESSAGES_PAGE_LIMIT:
             break
-        last = page[-1] if isinstance(page[-1], dict) else {}
-        last_id = str(last.get("id", ""))
-        if not last_id or last_id == cursor:
+        highest = str(max(page_items, key=_message_sort_key).get("id", "")).strip()
+        if not highest or highest == cursor:
             raise SyncError(f"message pagination did not advance for channel {channel_id}")
-        cursor = last_id
-    return sorted(messages, key=_message_sort_key)
+        cursor = highest
+    return sorted(collected.values(), key=_message_sort_key)
 
 
 def _message_block(message: dict[str, Any], content: str) -> str:
@@ -169,6 +177,7 @@ def run_sync(manifest: Manifest, client: Any) -> SyncResult:
         raise SyncError("GET /guilds/{guild_id}/channels returned a non-list response")
 
     cursors = load_cursors(manifest.slug)
+    cursors_file: Path | None = None
     scanned = 0
     synced = 0
     messages_written = 0
@@ -214,8 +223,12 @@ def run_sync(manifest: Manifest, client: Any) -> SyncResult:
             lines_written += channel_lines
         if last_id and last_id != cursors.get(channel_id):
             cursors[channel_id] = last_id
+            # Persist per channel right after writing so a later failure cannot
+            # re-append the already-mirrored channel on retry.
+            cursors_file = save_cursors(manifest.slug, cursors)
 
-    cursors_file = save_cursors(manifest.slug, cursors)
+    if cursors_file is None:
+        cursors_file = save_cursors(manifest.slug, cursors)
     return SyncResult(
         channels_scanned=scanned,
         channels_synced=synced,
@@ -256,6 +269,16 @@ def mirror_sync(manifest: Manifest, *, runner: Any = None) -> dict[str, Any]:
         return {"changed": False, "committed": False, "pushed": False, "path": str(mirror_path)}
 
     _run_git(mirror_path, "add", "-A", runner=runner)
-    _run_git(mirror_path, "commit", "-m", MIRROR_COMMIT_MESSAGE, runner=runner)
+    _run_git(
+        mirror_path,
+        "-c",
+        "user.name=theVoid",
+        "-c",
+        "user.email=thevoid@localhost",
+        "commit",
+        "-m",
+        MIRROR_COMMIT_MESSAGE,
+        runner=runner,
+    )
     _run_git(mirror_path, "push", "origin", "main", runner=runner)
     return {"changed": True, "committed": True, "pushed": True, "path": str(mirror_path)}
