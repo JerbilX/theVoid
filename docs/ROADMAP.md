@@ -59,6 +59,14 @@ El objetivo final es que el bot administre la estructura del servidor **a favor 
   - Logs `[IC]` separados y archivados por sesión en el mirror para consulta histórica limpia.
 - **Resultado:** archivo ordenado de campañas y escenas sin saturar los canales activos.
 
+### `v0.6.0` — Gestión de Eventos y Anuncios a la Comunidad
+- **Estado:** Pendiente de desglose (diferido para análisis una vez completado el runtime de `v0.2.0`).
+- **Alcance:**
+  - Soporte de **Discord Scheduled Events nativos**, permitiendo crear eventos tanto **manualmente desde Discord** como mediante **Slash Commands**.
+  - Listener de eventos en el Gateway para detectar nuevos eventos creados (independientemente del origen) y **publicar automáticamente un anuncio en un canal dedicado de eventos** invitando a la comunidad a unirse.
+  - Revisión de gobernanza *Least-Privilege* (`ADR-0001`): evaluar la incorporación de los permisos mínimos necesarios (`CREATE_EVENTS` / `MANAGE_EVENTS`) y la actualización de `doctor` / `invite-url`.
+- **Resultado:** mayor visibilidad y participación comunitaria en los eventos del servidor sin duplicar publicaciones manuales.
+
 ---
 
 ## Nota de Impacto sobre `v0.1.0`
