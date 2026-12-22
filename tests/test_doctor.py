@@ -1,0 +1,308 @@
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from thevoid.cli import main
+from thevoid.config import load_credentials, load_manifest
+from thevoid.discord_client import DiscordAPIError
+from thevoid.doctor import format_report, run_doctor
+from thevoid.permissions import (
+    ADMINISTRATOR,
+    GATEWAY_GUILD_MEMBERS_LIMITED,
+    GATEWAY_MESSAGE_CONTENT_LIMITED,
+    LEAST_PRIVILEGE,
+)
+
+
+class FakeDoctorClient:
+    def __init__(self):
+        self.application = {
+            "id": "200",
+            "name": "theVoid",
+            "bot_public": False,
+            "flags": (1 << 18) | (1 << 14),
+            "install_params": {
+                "scopes": ["bot", "applications.commands"],
+                "permissions": str(LEAST_PRIVILEGE),
+            },
+        }
+        self.guild = {"id": "100", "owner_id": "owner"}
+        self.roles = [
+            {"id": "100", "name": "@everyone", "permissions": "0", "position": 0},
+            {
+                "id": "200",
+                "name": "theVoid",
+                "permissions": str(LEAST_PRIVILEGE),
+                "position": 5,
+            },
+            {
+                "id": "300",
+                "name": "Owner",
+                "permissions": str(ADMINISTRATOR),
+                "position": 10,
+            },
+        ]
+        self.member = {"user": {"id": "bot1", "username": "theVoidBot"}, "roles": ["200"]}
+        self.members = [
+            {
+                "user": {"id": "owner", "username": "Owner"},
+                "roles": ["300"],
+            },
+            {
+                "user": {"id": "someone", "username": "Someone"},
+                "roles": [],
+            },
+        ]
+        self.members_error = None
+        self.app_error = None
+
+    def get_current_application(self):
+        if self.app_error:
+            raise self.app_error
+        return self.application
+
+    def get_guild(self, guild_id):
+        return self.guild
+
+    def get_guild_roles(self, guild_id):
+        return self.roles
+
+    def get_current_member(self, guild_id):
+        return self.member
+
+    def get_guild_members(self, guild_id):
+        if self.members_error:
+            raise self.members_error
+        return self.members
+
+    def get_guild_member(self, guild_id, user_id):
+        for member in self.members:
+            if member["user"]["id"] == user_id:
+                return member
+        raise DiscordAPIError("Unknown Member", status=404)
+
+
+class DoctorTestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.config_dir = self.home / ".config" / "thevoid"
+        self.config_dir.mkdir(parents=True)
+        self.manifest_path = self.root / ".thevoid.json"
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "slug": "srv",
+                    "guild_id": "100",
+                    "client_id": "200",
+                    "owner_id": "owner",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.env_path = self.config_dir / "srv.env"
+        self.env_path.write_text(
+            "DISCORD_BOT_TOKEN=doctor-secret-token\nDISCORD_CLIENT_ID=200\n",
+            encoding="utf-8",
+        )
+        os.chmod(self.env_path, 0o600)
+        self.manifest = load_manifest(self.manifest_path)
+        self.credentials = load_credentials(self.env_path)
+        self.fake = FakeDoctorClient()
+
+    def run_report(self):
+        return run_doctor(self.manifest, self.credentials, self.fake)
+
+    def by_name(self, report):
+        return {check.name: check for check in report.checks}
+
+
+class DoctorPassTests(DoctorTestBase):
+    def test_full_valid_configuration_passes(self):
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        names = self.by_name(report)
+        for expected in (
+            "credentials",
+            "bot_public",
+            "message_content_intent",
+            "server_members_intent",
+            "install_scopes",
+            "install_permissions",
+            "bot_role_permissions",
+            "role_hierarchy",
+            "administrator_members",
+        ):
+            self.assertIn(expected, names)
+            self.assertTrue(names[expected].passed, names[expected])
+        output = format_report(report)
+        self.assertIn("doctor: OK", output)
+        self.assertNotIn("doctor-secret-token", output)
+
+    def test_limited_intent_flags_are_accepted(self):
+        self.fake.application["flags"] = (
+            GATEWAY_MESSAGE_CONTENT_LIMITED | GATEWAY_GUILD_MEMBERS_LIMITED
+        )
+        report = self.run_report()
+        checks = self.by_name(report)
+        self.assertTrue(checks["message_content_intent"].passed)
+        self.assertTrue(checks["server_members_intent"].passed)
+
+    def test_install_permissions_accepts_integer(self):
+        self.fake.application["install_params"]["permissions"] = LEAST_PRIVILEGE
+        report = self.run_report()
+        self.assertTrue(self.by_name(report)["install_permissions"].passed)
+
+
+class DoctorFailureTests(DoctorTestBase):
+    def test_bot_public_true_fails_and_references_setup_section(self):
+        self.fake.application["bot_public"] = True
+        report = self.run_report()
+        check = self.by_name(report)["bot_public"]
+        self.assertFalse(check.passed)
+        self.assertIn("DISCORD_BOT_SETUP.md", check.remediation)
+        self.assertIn("Application Basics", check.remediation)
+        self.assertIn("docs/DISCORD_BOT_SETUP.md", format_report(report))
+
+    def test_missing_message_content_intent_fails(self):
+        self.fake.application["flags"] = 1 << 14
+        check = self.by_name(self.run_report())["message_content_intent"]
+        self.assertFalse(check.passed)
+        self.assertIn("Privileged Gateway Intents", check.remediation)
+
+    def test_missing_server_members_intent_fails(self):
+        self.fake.application["flags"] = 1 << 18
+        check = self.by_name(self.run_report())["server_members_intent"]
+        self.assertFalse(check.passed)
+        self.assertIn("Privileged Gateway Intents", check.remediation)
+
+    def test_install_scopes_missing_applications_commands_fails(self):
+        self.fake.application["install_params"]["scopes"] = ["bot"]
+        check = self.by_name(self.run_report())["install_scopes"]
+        self.assertFalse(check.passed)
+        self.assertIn("applications.commands", check.detail)
+        self.assertIn("Default Install Settings", check.remediation)
+
+    def test_install_permissions_mismatch_fails(self):
+        self.fake.application["install_params"]["permissions"] = str(LEAST_PRIVILEGE | (1 << 3))
+        check = self.by_name(self.run_report())["install_permissions"]
+        self.assertFalse(check.passed)
+        self.assertIn(str(LEAST_PRIVILEGE), check.detail)
+
+    def test_missing_install_params_fails_both_checks(self):
+        self.fake.application.pop("install_params")
+        checks = self.by_name(self.run_report())
+        self.assertFalse(checks["install_scopes"].passed)
+        self.assertFalse(checks["install_permissions"].passed)
+
+    def test_bot_role_with_administrator_fails_exact_permissions(self):
+        self.fake.roles[1]["permissions"] = str(LEAST_PRIVILEGE | ADMINISTRATOR)
+        check = self.by_name(self.run_report())["bot_role_permissions"]
+        self.assertFalse(check.passed)
+        self.assertIn("ADMINISTRATOR", check.detail)
+
+    def test_bot_role_wrong_least_privilege_fails(self):
+        self.fake.roles[1]["permissions"] = str(LEAST_PRIVILEGE & ~(1 << 38))
+        check = self.by_name(self.run_report())["bot_role_permissions"]
+        self.assertFalse(check.passed)
+        self.assertIn("expected exactly", check.detail)
+
+    def test_bot_role_at_everyone_position_fails_hierarchy(self):
+        self.fake.roles[1]["position"] = 0
+        check = self.by_name(self.run_report())["role_hierarchy"]
+        self.assertFalse(check.passed)
+        self.assertIn("above @everyone", check.detail)
+
+    def test_bot_role_above_owner_role_fails_hierarchy(self):
+        self.fake.guild["owner_id"] = "guild-owner"
+        self.fake.members.append(
+            {"user": {"id": "guild-owner", "username": "GuildOwner"}, "roles": ["300"]}
+        )
+        self.fake.roles[1]["position"] = 20
+        report = self.run_report()
+        check = self.by_name(report)["role_hierarchy"]
+        self.assertFalse(check.passed)
+        self.assertIn("below owner", check.detail)
+        self.assertIn("Role Hierarchy and Anti-Lockout", check.remediation)
+
+    def test_unauthorized_administrator_member_fails(self):
+        self.fake.members.append(
+            {"user": {"id": "rogue", "username": "Rogue"}, "roles": ["300"]}
+        )
+        check = self.by_name(self.run_report())["administrator_members"]
+        self.assertFalse(check.passed)
+        self.assertIn("Rogue", check.detail)
+        self.assertIn("Role Hierarchy and Anti-Lockout", check.remediation)
+
+    def test_members_endpoint_failure_marks_audit_failed(self):
+        self.fake.members_error = DiscordAPIError("Missing Access", status=403)
+        check = self.by_name(self.run_report())["administrator_members"]
+        self.assertFalse(check.passed)
+        self.assertIn("Privileged Gateway Intents", check.remediation)
+
+    def test_application_error_fails_with_remediation(self):
+        self.fake.app_error = DiscordAPIError("Unauthorized", status=401)
+        report = self.run_report()
+        check = self.by_name(report)["application"]
+        self.assertFalse(check.passed)
+        self.assertIn("Application Basics", check.remediation)
+
+    def test_insecure_env_mode_fails_without_touching_api(self):
+        os.chmod(self.env_path, 0o644)
+        from thevoid.doctor import DoctorReport, credential_check
+
+        report = DoctorReport()
+        report.checks.append(credential_check(self.env_path))
+        self.assertFalse(report.ok)
+        self.assertFalse(report.checks[0].passed)
+        self.assertIn("expected 0600", report.checks[0].detail)
+        self.assertIn("Application Basics", report.checks[0].remediation)
+
+
+class DoctorCliTests(DoctorTestBase):
+    def setUp(self):
+        super().setUp()
+        self.old_cwd = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, self.old_cwd)
+        patcher = mock.patch.dict(
+            os.environ,
+            {"HOME": str(self.home), "THEVOID_CONFIG_DIR": str(self.config_dir)},
+            clear=False,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("THEVOID_MANIFEST", None)
+
+    def test_cli_doctor_passes_with_injected_client(self):
+        with mock.patch("thevoid.cli.DiscordClient", return_value=self.fake):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["doctor"])
+        self.assertEqual(code, 0)
+        self.assertIn("doctor: OK", out.getvalue())
+        self.assertNotIn("doctor-secret-token", out.getvalue())
+
+    def test_cli_doctor_fails_with_insecure_env_permissions(self):
+        os.chmod(self.env_path, 0o644)
+        with mock.patch("thevoid.cli.DiscordClient", side_effect=AssertionError("no network")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["doctor"])
+        self.assertEqual(code, 1)
+        output = out.getvalue()
+        self.assertIn("[FAIL] credentials", output)
+        self.assertIn("docs/DISCORD_BOT_SETUP.md", output)
+        self.assertIn("0600", output)
+        self.assertNotIn("doctor-secret-token", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

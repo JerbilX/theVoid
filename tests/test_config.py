@@ -1,0 +1,137 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from thevoid.config import (
+    ConfigError,
+    credentials_path,
+    inspect_credentials,
+    load_credentials,
+    load_manifest,
+)
+
+
+class ManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def write_manifest(self, payload):
+        path = self.dir / ".thevoid.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def test_defaults_and_mirror_path(self):
+        path = self.write_manifest({"slug": "my-server", "guild_id": "123", "client_id": "456"})
+        manifest = load_manifest(path)
+        self.assertEqual(manifest.slug, "my-server")
+        self.assertEqual(manifest.locale, "en")
+        self.assertEqual(manifest.mirror_visibility, "public")
+        self.assertEqual(manifest.mirror_path, self.dir / "rp-mirror--my-server")
+        self.assertEqual(manifest.guild_id, "123")
+
+    def test_explicit_visibility_locale_and_mirror_path(self):
+        path = self.write_manifest(
+            {
+                "server_slug": "priv",
+                "locale": "es",
+                "mirror_visibility": "private",
+                "mirror_path": "mirrors/rp-mirror--priv",
+                "owner_id": 999,
+            }
+        )
+        manifest = load_manifest(path)
+        self.assertEqual(manifest.slug, "priv")
+        self.assertEqual(manifest.locale, "es")
+        self.assertEqual(manifest.mirror_visibility, "private")
+        self.assertEqual(manifest.mirror_path, self.dir / "mirrors/rp-mirror--priv")
+        self.assertEqual(manifest.owner_id, "999")
+
+    def test_rejects_invalid_visibility(self):
+        path = self.write_manifest({"slug": "s", "mirror_visibility": "secret"})
+        with self.assertRaisesRegex(ConfigError, "mirror_visibility"):
+            load_manifest(path)
+
+    def test_rejects_secrets_inside_manifest(self):
+        path = self.write_manifest({"slug": "s", "bot_token": "super-secret-value"})
+        with self.assertRaises(ConfigError) as ctx:
+            load_manifest(path)
+        self.assertIn("must not contain secrets", str(ctx.exception))
+        self.assertNotIn("super-secret-value", str(ctx.exception))
+
+    def test_rejects_invalid_slug_path_traversal(self):
+        path = self.write_manifest({"slug": "../escape"})
+        with self.assertRaisesRegex(ConfigError, "slug"):
+            load_manifest(path)
+
+    def test_missing_manifest(self):
+        with self.assertRaises(ConfigError):
+            load_manifest(self.dir / "missing.json")
+
+
+class CredentialsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def write_env(self, content, mode):
+        path = self.dir / "srv.env"
+        path.write_text(content, encoding="utf-8")
+        os.chmod(path, mode)
+        return path
+
+    def test_loads_valid_0600_credentials(self):
+        path = self.write_env("DISCORD_BOT_TOKEN=secret-token\nDISCORD_CLIENT_ID=777\n", 0o600)
+        creds = load_credentials(path)
+        self.assertEqual(creds.bot_token, "secret-token")
+        self.assertEqual(creds.client_id, "777")
+        self.assertNotIn("secret-token", repr(creds))
+
+    def test_rejects_world_readable_mode_without_leaking_secret(self):
+        path = self.write_env("DISCORD_BOT_TOKEN=do-not-print-me\n", 0o644)
+        with self.assertRaises(ConfigError) as ctx:
+            load_credentials(path)
+        message = str(ctx.exception)
+        self.assertIn("0644", message)
+        self.assertIn("expected 0600", message)
+        self.assertNotIn("do-not-print-me", message)
+
+    def test_inspect_credentials_reports_mode_and_presence_without_values(self):
+        path = self.write_env("DISCORD_BOT_TOKEN=top-secret-value\n", 0o640)
+        info = inspect_credentials(path)
+        self.assertTrue(info["present"])
+        self.assertFalse(info["valid"])
+        self.assertFalse(info["mode_ok"])
+        self.assertTrue(info["has_bot_token"])
+        self.assertEqual(info["mode"], "0640")
+        self.assertNotIn("top-secret-value", json.dumps(info))
+
+    def test_inspect_credentials_valid(self):
+        path = self.write_env(
+            "DISCORD_BOT_TOKEN=super-secret-token-value\nDISCORD_CLIENT_ID=cid\n", 0o600
+        )
+        info = inspect_credentials(path)
+        self.assertTrue(info["valid"])
+        self.assertTrue(info["mode_ok"])
+        self.assertEqual(info["mode"], "0600")
+        self.assertNotIn("super-secret-token-value", json.dumps(info))
+
+    def test_missing_bot_token_fails_loud(self):
+        path = self.write_env("DISCORD_CLIENT_ID=777\n", 0o600)
+        with self.assertRaisesRegex(ConfigError, "DISCORD_BOT_TOKEN"):
+            load_credentials(path)
+
+    def test_default_config_dir_is_home_dot_config_thevoid(self):
+        home = self.dir / "home"
+        with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+            os.environ.pop("THEVOID_CONFIG_DIR", None)
+            self.assertEqual(credentials_path("srv"), home / ".config" / "thevoid" / "srv.env")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,197 @@
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
+
+from thevoid.cli import main
+from thevoid.commands import build_invite_url, build_status
+from thevoid.permissions import LEAST_PRIVILEGE
+
+
+class TempWorkspace(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.config_dir = self.home / ".config" / "thevoid"
+        self.config_dir.mkdir(parents=True)
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.old_cwd = os.getcwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, self.old_cwd)
+        patcher = mock.patch.dict(
+            os.environ,
+            {"HOME": str(self.home), "THEVOID_CONFIG_DIR": str(self.config_dir)},
+            clear=False,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("THEVOID_MANIFEST", None)
+
+    def write_manifest(self, payload=None):
+        payload = payload or {
+            "slug": "srv",
+            "name": "Server",
+            "guild_id": "100",
+            "client_id": "200",
+            "owner_id": "300",
+            "locale": "en",
+        }
+        path = self.project / ".thevoid.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def write_env(self, content="DISCORD_BOT_TOKEN=very-secret-token\nDISCORD_CLIENT_ID=200\n", mode=0o600):
+        path = self.config_dir / "srv.env"
+        path.write_text(content, encoding="utf-8")
+        os.chmod(path, mode)
+        return path
+
+
+class VersionTests(unittest.TestCase):
+    def test_version_prints_exact_version(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["--version"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().strip(), "0.1.0")
+
+
+class StatusTests(TempWorkspace):
+    def test_status_json_reports_manifest_credentials_and_mirror(self):
+        self.write_manifest()
+        self.write_env()
+        mirror = self.project / "rp-mirror--srv"
+        mirror.mkdir()
+        (mirror / ".git").mkdir()
+
+        status = build_status()
+        self.assertTrue(status["manifest"]["valid"])
+        self.assertTrue(status["credentials"]["valid"])
+        self.assertTrue(status["credentials"]["mode_ok"])
+        self.assertEqual(status["credentials"]["mode"], "0600")
+        self.assertTrue(status["mirror"]["present"])
+        self.assertTrue(status["mirror"]["is_git_repo"])
+        self.assertEqual(status["mirror"]["visibility"], "public")
+        self.assertTrue(status["ready"])
+        serialized = json.dumps(status)
+        self.assertNotIn("very-secret-token", serialized)
+
+    def test_status_cli_json_output(self):
+        self.write_manifest()
+        self.write_env()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["status", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["manifest"]["slug"], "srv")
+        self.assertEqual(payload["manifest"]["mirror_visibility"], "public")
+        self.assertNotIn("very-secret-token", out.getvalue())
+
+    def test_status_insecure_env_mode_reported_without_secret(self):
+        self.write_manifest()
+        self.write_env(mode=0o644)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["status", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertFalse(payload["credentials"]["valid"])
+        self.assertFalse(payload["credentials"]["mode_ok"])
+        self.assertEqual(payload["credentials"]["mode"], "0644")
+        self.assertIn("expected 0600", payload["credentials"]["error"])
+        self.assertNotIn("very-secret-token", out.getvalue())
+
+    def test_status_missing_manifest_is_reported(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["status", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertFalse(payload["manifest"]["present"])
+        self.assertFalse(payload["manifest"]["valid"])
+        self.assertFalse(payload["ready"])
+        self.assertIsNone(payload["credentials"]["path"])
+
+    def test_status_human_output_has_no_secret(self):
+        self.write_manifest()
+        self.write_env()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["status"])
+        self.assertEqual(code, 0)
+        self.assertIn("manifest:", out.getvalue())
+        self.assertIn("credentials:", out.getvalue())
+        self.assertIn("mirror:", out.getvalue())
+        self.assertNotIn("very-secret-token", out.getvalue())
+
+
+class InviteUrlTests(TempWorkspace):
+    def test_invite_url_contains_least_privilege_and_scopes(self):
+        url = build_invite_url("123456")
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        self.assertEqual(parsed.netloc, "discord.com")
+        self.assertEqual(query["client_id"], ["123456"])
+        self.assertEqual(query["permissions"], [str(LEAST_PRIVILEGE)])
+        scopes = query["scope"][0].split()
+        self.assertIn("bot", scopes)
+        self.assertIn("applications.commands", scopes)
+        self.assertIn("applications.commands", url)
+
+    def test_invite_url_cli_with_client_id_override_without_manifest(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["invite-url", "--client-id", "999"])
+        self.assertEqual(code, 0)
+        url = out.getvalue().strip()
+        query = parse_qs(urlparse(url).query)
+        self.assertEqual(query["client_id"], ["999"])
+        self.assertEqual(query["permissions"], [str(LEAST_PRIVILEGE)])
+        self.assertIn("applications.commands", query["scope"][0])
+
+    def test_invite_url_resolves_client_id_from_manifest(self):
+        self.write_manifest()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["invite-url"])
+        self.assertEqual(code, 0)
+        self.assertIn("client_id=200", out.getvalue())
+
+    def test_invite_url_sync_install_params_patches_application(self):
+        self.write_manifest()
+        self.write_env()
+
+        class FakeClient:
+            def __init__(self, token):
+                self.token = token
+                self.install_params_calls = []
+
+            def modify_current_application(self, *, name=None, install_params=None):
+                self.install_params_calls.append(install_params)
+                return {"id": "200"}
+
+        fake = FakeClient("token")
+        with mock.patch("thevoid.commands.DiscordClient", return_value=fake):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["invite-url", "--sync-install-params"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(fake.install_params_calls), 1)
+        payload = fake.install_params_calls[0]
+        self.assertEqual(payload["scopes"], ["bot", "applications.commands"])
+        self.assertEqual(payload["permissions"], str(LEAST_PRIVILEGE))
+        self.assertIn("applications.commands", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
