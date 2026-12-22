@@ -1,0 +1,152 @@
+# Daemon Hosting Guide (`theVoid daemon`)
+
+This guide explains how to build, configure, and run the optional `theVoid` Gateway v10 daemon (`ADR-0004`) to serve live player-facing Slash Commands (`/create`, `/invite`).
+
+> **Deployment boundary (`ADR-0004`):** This repository ships a portable, host-agnostic container image and generic configuration examples. Host-specific stacks, volume paths, and supervision live in your infrastructure repository (for example, `homelab-infra`), never in `theVoid`.
+
+## Prerequisites
+
+- A server already bootstrapped with `theVoid` (`v0.1.0` or later).
+  - **No Developer Portal changes or OAuth2 re-authorization are required** if your bot was installed with `theVoid invite-url` (which already includes `bot` + `applications.commands` and the Least-Privilege bitmask `292393413648`).
+- Either:
+  - Docker / Podman (recommended for always-on hosting), or
+  - Python `>=3.11` with `pip install '.[daemon]'` (`websockets`).
+- Outbound HTTPS/WSS (`443`) connectivity only. **No inbound ports, reverse proxies, or public TLS certificates are required.**
+
+## Required Files & Environment Variables
+
+The daemon reuses the exact same configuration contract as the CLI (`ADR-0003`):
+
+| Variable | Purpose |
+| --- | --- |
+| `THEVOID_MANIFEST` | Path to the public server manifest (`.thevoid.json`, **no secrets**). |
+| `THEVOID_CONFIG_DIR` | Directory containing `<server-slug>.env` with `DISCORD_BOT_TOKEN`. |
+
+### Credential File Permissions (`0600`)
+
+`<server-slug>.env` **must** be a regular file with strict mode `0600` readable only by the process owner (UID `1000` inside the default container image):
+
+```bash
+chmod 600 /path/to/config/<server-slug>.env
+chown 1000:1000 /path/to/config/<server-slug>.env
+```
+
+Never pass `DISCORD_BOT_TOKEN` as a CLI flag, bake it into a Docker image, or place it in `.thevoid.json`.
+
+### Optional Manifest Setting for `/create`
+
+To place channels created by `/create` inside a specific Discord category, set `category_id` (or `rp_category_id`) in `.thevoid.json`:
+
+```json
+{
+  "slug": "my-rp-server",
+  "guild_id": "<GUILD_ID>",
+  "client_id": "<APPLICATION_ID>",
+  "owner_id": "<OWNER_USER_ID>",
+  "locale": "en",
+  "category_id": "<RP_CATEGORY_ID>"
+}
+```
+
+## Step 1: Register Slash Commands (Declarative Sync)
+
+`theVoid` registers `/create` and `/invite` **per guild** via bulk overwrite (`PUT /applications/{application_id}/guilds/{guild_id}/commands`) and localizes descriptions from `manifest.locale` (`en` or `es`).
+
+Run this explicitly on initial deploy and whenever command schemas or `manifest.locale` change (the daemon does **not** rewrite commands on every Gateway `READY`):
+
+```bash
+theVoid commands sync
+# Or override the application ID if omitted from .thevoid.json / <slug>.env:
+theVoid commands sync --client-id <APPLICATION_ID>
+```
+
+The command is idempotent and safe to re-run.
+
+## Step 2: Build the Container Image
+
+From the root of the `theVoid` repository:
+
+```bash
+docker build -t thevoid-daemon:latest .
+```
+
+The `Dockerfile`:
+- Targets Python `>=3.11` (`python:3.12-slim`).
+- Installs only `.[daemon]` (`pip install --no-cache-dir ".[daemon]"`).
+- Runs as non-root user `thevoid` (UID/GID `1000`).
+- Uses `ENTRYPOINT ["theVoid", "daemon"]` and `STOPSIGNAL SIGTERM`.
+- Excludes `.env`, `*.env`, `.thevoid.json`, `.git`, and secrets via `.dockerignore`.
+
+## Step 3: Run the Daemon
+
+### Generic `docker run` Example
+
+```bash
+docker run -d \
+  --name thevoid-daemon \
+  --restart unless-stopped \
+  -e THEVOID_MANIFEST=/srv/thevoid/.thevoid.json \
+  -e THEVOID_CONFIG_DIR=/run/thevoid-config \
+  -v /path/to/server-dir/.thevoid.json:/srv/thevoid/.thevoid.json:ro \
+  -v /path/to/config:/run/thevoid-config:ro \
+  thevoid-daemon:latest
+```
+
+### Generic `docker-compose.yml` Example
+
+```yaml
+services:
+  thevoid-daemon:
+    image: thevoid-daemon:latest
+    container_name: thevoid-daemon
+    restart: unless-stopped
+    environment:
+      THEVOID_MANIFEST: /srv/thevoid/.thevoid.json
+      THEVOID_CONFIG_DIR: /run/thevoid-config
+    volumes:
+      - /path/to/server-dir/.thevoid.json:/srv/thevoid/.thevoid.json:ro
+      - /path/to/config:/run/thevoid-config:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+```
+
+To run `commands sync` using the same container image:
+
+```bash
+docker run --rm \
+  -e THEVOID_MANIFEST=/srv/thevoid/.thevoid.json \
+  -e THEVOID_CONFIG_DIR=/run/thevoid-config \
+  -v /path/to/server-dir/.thevoid.json:/srv/thevoid/.thevoid.json:ro \
+  -v /path/to/config:/run/thevoid-config:ro \
+  --entrypoint theVoid \
+  thevoid-daemon:latest commands sync
+```
+
+## Runtime Behavior & Privacy
+
+- **Gateway Intents:** Connects with `intents = 0`. Discord delivers `READY` and `INTERACTION_CREATE` without subscribing to `GUILD_MESSAGES` or `MESSAGE_CONTENT`, keeping `[OOC]` traffic out of daemon memory (`ADR-0002`).
+- **Ephemeral Responses:** All Slash Command confirmations and errors use `EPHEMERAL` (`flags: 64`) so bot output never pollutes `[IC]` transcripts or `rp-mirror--<server-slug>`.
+- **Least-Privilege:** Every restricted room created or updated by `/create` or `/invite` preserves the bot's explicit overwrite (`ADR-0001`).
+
+## Clean Shutdown
+
+The daemon traps `SIGTERM` and `SIGINT`:
+
+1. Stops accepting new dispatches.
+2. Drains in-flight interaction handlers up to `5 seconds` (fitting comfortably inside Docker's default `10s` stop timeout).
+3. Sends a normal WebSocket close frame (`code = 1000`).
+4. Exits with status `0`.
+
+```bash
+docker stop thevoid-daemon
+```
+
+## Troubleshooting
+
+- **`credential file ... has mode XXXX; expected 0600 strictly`**: Run `chmod 600` on `<server-slug>.env` and ensure the file is readable by UID `1000` inside the container.
+- **`requires the optional 'websockets' dependency`**: Reinstall with `pip install '.[daemon]'` or rebuild using the provided `Dockerfile`.
+- **Fatal Gateway close codes (daemon exits non-zero immediately without retrying)**:
+  - `4004`: Authentication failed — verify `DISCORD_BOT_TOKEN` in `<server-slug>.env`.
+  - `4010`–`4014`: Invalid shard, sharding required, unsupported API version, or invalid/disallowed intents.
+- **Transient disconnects (`op: 7`, network drop)**: Automatically resumed/retried with truncated exponential backoff and full jitter (`1s` base, `60s` cap).
