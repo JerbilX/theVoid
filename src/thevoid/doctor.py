@@ -284,7 +284,9 @@ def _check_bot_role_and_hierarchy(
     if owner_member is None and fetch_member is not None:
         try:
             owner_member = fetch_member(str(manifest.guild_id), owner_id)
-        except Exception:
+        except DiscordAPIError as exc:
+            if exc.status != 404:
+                raise
             owner_member = None
 
     if owner_member is None:

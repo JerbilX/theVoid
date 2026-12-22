@@ -212,7 +212,8 @@ def invite_url_command(
                 "--sync-install-params requires a valid .thevoid.json to locate credentials"
             )
         credentials = require_credentials(manifest)
-        resolved_client_id = client_id or credentials.client_id or manifest.client_id
+        raw_client_id = client_id or credentials.client_id or manifest.client_id
+        resolved_client_id = str(raw_client_id).strip() if raw_client_id is not None else ""
         if not resolved_client_id:
             raise ConfigError(
                 "cannot determine client_id for PATCH /applications/@me; pass --client-id or "

@@ -319,3 +319,17 @@ class DiscordClient:
 
     def get_pinned_messages(self, channel_id: str) -> list[dict[str, Any]]:
         return self.request("GET", f"/channels/{channel_id}/pins")
+
+    def get_messages(
+        self,
+        channel_id: str,
+        *,
+        after: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 100:
+            raise ValueError(f"limit must be between 1 and 100, got {limit}")
+        query: dict[str, Any] = {"limit": limit}
+        if after is not None:
+            query["after"] = str(after)
+        return self.request("GET", f"/channels/{channel_id}/messages", query=query)

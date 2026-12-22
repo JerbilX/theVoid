@@ -6,6 +6,7 @@ import sys
 from typing import Any, Sequence
 
 from thevoid import __version__
+from thevoid.bootstrap import initialize
 from thevoid.channels import (
     ChannelError,
     create_managed_channel,
@@ -26,9 +27,10 @@ from thevoid.commands import (
     require_manifest,
     sync_bot_profile,
 )
-from thevoid.config import ConfigError, credentials_path
+from thevoid.config import ConfigError, credentials_path, resolve_manifest_path
 from thevoid.discord_client import DiscordAPIError, DiscordClient
 from thevoid.doctor import DoctorReport, credential_check, format_report, run_doctor
+from thevoid.sync import SyncError, mirror_sync, run_sync
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -93,6 +95,34 @@ def build_parser() -> argparse.ArgumentParser:
         action_parser.add_argument(
             "--user", "--user-id", dest="users", action="append", required=True
         )
+
+    init_parser = subparsers.add_parser(
+        "init", help="bootstrap manifest, 0600 credentials, mirror, doctor and bot-profile"
+    )
+    init_parser.add_argument("--slug", "--server-slug", dest="slug", default=None)
+    init_parser.add_argument("--name", default=None)
+    init_parser.add_argument("--guild-id", dest="guild_id", default=None)
+    init_parser.add_argument("--client-id", dest="client_id", default=None)
+    init_parser.add_argument("--owner-id", dest="owner_id", default=None)
+    init_parser.add_argument("--locale", choices=("en", "es"), default=None)
+    init_parser.add_argument(
+        "--mirror-visibility",
+        "--visibility",
+        dest="mirror_visibility",
+        choices=("public", "private"),
+        default=None,
+    )
+    init_parser.add_argument("--public", dest="public_flag", action="store_true")
+    init_parser.add_argument("--private", dest="private_flag", action="store_true")
+    init_parser.add_argument("--mirror-path", dest="mirror_path", default=None)
+    init_parser.add_argument("--migrate-env", dest="migrate_env", default=None)
+    init_parser.add_argument("--skip-mirror", dest="skip_mirror", action="store_true")
+
+    subparsers.add_parser("sync", help="extract [IC] messages (never fetching [OOC] channels)")
+
+    subparsers.add_parser(
+        "mirror-sync", help="commit and push new [IC] mirror changes to main"
+    )
 
     return parser
 
@@ -176,6 +206,52 @@ def _handle_access(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_init(args: argparse.Namespace) -> int:
+    if args.public_flag and args.private_flag:
+        raise ConfigError("--public and --private are mutually exclusive")
+    visibility = args.mirror_visibility
+    if args.private_flag:
+        visibility = "private"
+    elif args.public_flag:
+        visibility = "public"
+    updates = {
+        "slug": args.slug,
+        "name": args.name,
+        "guild_id": args.guild_id,
+        "client_id": args.client_id,
+        "owner_id": args.owner_id,
+        "locale": args.locale,
+        "mirror_visibility": visibility,
+        "mirror_path": args.mirror_path,
+    }
+    result = initialize(
+        resolve_manifest_path(args.manifest),
+        updates=updates,
+        migrate_env=args.migrate_env,
+        skip_mirror=args.skip_mirror,
+        client_factory=DiscordClient,
+    )
+    print(result.output)
+    return 0 if result.ok else 1
+
+
+def _handle_sync(args: argparse.Namespace) -> int:
+    manifest, _, client = _api_client(args.manifest)
+    result = run_sync(manifest, client)
+    print(result.render())
+    return 0
+
+
+def _handle_mirror_sync(args: argparse.Namespace) -> int:
+    manifest = require_manifest(args.manifest)
+    result = mirror_sync(manifest)
+    if not result["changed"]:
+        print(f"mirror-sync: no changes in {result['path']}")
+        return 0
+    print(f"mirror-sync: committed and pushed to main in {result['path']}")
+    return 0
+
+
 def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "status":
         status = build_status(args.manifest)
@@ -238,6 +314,15 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "access":
         return _handle_access(args)
 
+    if args.command == "init":
+        return _handle_init(args)
+
+    if args.command == "sync":
+        return _handle_sync(args)
+
+    if args.command == "mirror-sync":
+        return _handle_mirror_sync(args)
+
     raise ConfigError("no command provided; run `theVoid --help`")
 
 
@@ -249,7 +334,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return _dispatch(args)
-    except (ConfigError, ChannelError, DiscordAPIError, ValueError) as exc:
+    except (ConfigError, ChannelError, DiscordAPIError, SyncError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
