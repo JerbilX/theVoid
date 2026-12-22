@@ -1,0 +1,258 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any, Sequence
+
+from thevoid import __version__
+from thevoid.channels import (
+    ChannelError,
+    create_managed_channel,
+    grant_access,
+    mark_managed_channel,
+    normalize_mark,
+    revoke_access,
+)
+from thevoid.commands import (
+    build_status,
+    get_bot_profile,
+    invite_url_command,
+    optional_manifest,
+    render_bot_profile,
+    render_status,
+    require_credentials,
+    require_guild_id,
+    require_manifest,
+    sync_bot_profile,
+)
+from thevoid.config import ConfigError, credentials_path
+from thevoid.discord_client import DiscordAPIError, DiscordClient
+from thevoid.doctor import DoctorReport, credential_check, format_report, run_doctor
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="theVoid",
+        description="Least-Privilege CLI control plane for roleplay Discord servers (REST API v10).",
+    )
+    parser.add_argument(
+        "--manifest",
+        default=None,
+        help="path to .thevoid.json (defaults to cwd or $THEVOID_MANIFEST)",
+    )
+    parser.add_argument("--version", action="store_true", help="print the CLI version and exit")
+    subparsers = parser.add_subparsers(dest="command")
+
+    status_parser = subparsers.add_parser("status", help="report manifest, credentials and mirror status")
+    status_parser.add_argument("--json", action="store_true", dest="json_output")
+
+    invite_parser = subparsers.add_parser("invite-url", help="print the Least-Privilege OAuth2 invite URL")
+    invite_parser.add_argument("--sync-install-params", action="store_true")
+    invite_parser.add_argument("--client-id", default=None)
+
+    subparsers.add_parser("doctor", help="audit Developer Portal, permissions, hierarchy and 0600 credentials")
+
+    profile_parser = subparsers.add_parser(
+        "bot-profile", help="query or synchronize username, application name and guild nick"
+    )
+    profile_parser.add_argument("--sync", action="store_true")
+    profile_parser.add_argument("--name", default=None)
+    profile_parser.add_argument("--username", default=None)
+    profile_parser.add_argument("--application-name", default=None)
+    profile_parser.add_argument("--nick", default=None)
+
+    channel_parser = subparsers.add_parser("channel", help="create and mark managed categories/channels")
+    channel_sub = channel_parser.add_subparsers(dest="channel_action")
+    channel_create = channel_sub.add_parser("create", help="create a managed channel or category")
+    channel_create.add_argument("--name", required=True)
+    channel_create.add_argument("--mark", "--kind", dest="mark", required=True)
+    channel_create.add_argument(
+        "--type",
+        dest="channel_type",
+        default="text",
+        choices=("text", "voice", "category"),
+    )
+    channel_create.add_argument("--category", "--category-id", dest="category", default=None)
+    channel_create.add_argument("--topic", default=None)
+    channel_create.add_argument("--restricted", action="store_true")
+    channel_create.add_argument(
+        "--allow-user", "--user", "--user-id", dest="allow_users", action="append", default=[]
+    )
+    channel_mark = channel_sub.add_parser("mark", help="apply the dual [IC]/[OOC] mark to a channel")
+    channel_mark.add_argument("--channel", "--channel-id", dest="channel_id", required=True)
+    channel_mark.add_argument("--mark", "--kind", dest="mark", required=True)
+
+    access_parser = subparsers.add_parser("access", help="grant or revoke nominal visibility access")
+    access_sub = access_parser.add_subparsers(dest="access_action")
+    for action in ("grant", "revoke"):
+        action_parser = access_sub.add_parser(action, help=f"{action} nominal visibility")
+        action_parser.add_argument(
+            "--channel", "--channel-id", dest="channel_id", required=True
+        )
+        action_parser.add_argument(
+            "--user", "--user-id", dest="users", action="append", required=True
+        )
+
+    return parser
+
+
+def _split_ids(values: Sequence[str]) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        for part in str(value).split(","):
+            stripped = part.strip()
+            if stripped:
+                result.append(stripped)
+    return result
+
+
+def _api_client(manifest_path: str | None) -> tuple[Any, Any, DiscordClient]:
+    manifest = require_manifest(manifest_path)
+    credentials = require_credentials(manifest)
+    return manifest, credentials, DiscordClient(credentials.bot_token)
+
+
+def _handle_doctor(manifest_path: str | None) -> int:
+    manifest = require_manifest(manifest_path)
+    cred_path = credentials_path(manifest.slug)
+    preflight = DoctorReport()
+    check = credential_check(cred_path)
+    preflight.checks.append(check)
+    if not check.passed:
+        print(format_report(preflight))
+        return 1
+    credentials = require_credentials(manifest)
+    client = DiscordClient(credentials.bot_token)
+    report = run_doctor(manifest, credentials, client)
+    print(format_report(report))
+    return 0 if report.ok else 1
+
+
+def _handle_channel(args: argparse.Namespace) -> int:
+    if args.channel_action == "create":
+        manifest, _, client = _api_client(args.manifest)
+        require_guild_id(manifest)
+        normalize_mark(args.mark)
+        created = create_managed_channel(
+            client,
+            manifest,
+            name=args.name,
+            mark=args.mark,
+            channel_type=args.channel_type,
+            category_id=args.category,
+            topic=args.topic,
+            restricted=args.restricted,
+            allow_user_ids=_split_ids(args.allow_users),
+        )
+        channel_id = created.get("id") if isinstance(created, dict) else None
+        print(f"created channel: {channel_id} ({created.get('name') if isinstance(created, dict) else ''})")
+        return 0
+    if args.channel_action == "mark":
+        manifest, _, client = _api_client(args.manifest)
+        normalize_mark(args.mark)
+        updated = mark_managed_channel(
+            client,
+            manifest,
+            channel_id=args.channel_id,
+            mark=args.mark,
+        )
+        print(f"marked channel: {args.channel_id} ({updated.get('name') if isinstance(updated, dict) else ''})")
+        return 0
+    raise ConfigError("channel requires an action: create or mark")
+
+
+def _handle_access(args: argparse.Namespace) -> int:
+    if args.access_action not in ("grant", "revoke"):
+        raise ConfigError("access requires an action: grant or revoke")
+    _, _, client = _api_client(args.manifest)
+    users = _split_ids(args.users)
+    if args.access_action == "grant":
+        grant_access(client, channel_id=args.channel_id, user_ids=users)
+        print(f"granted VIEW_CHANNEL on channel {args.channel_id} to {', '.join(users)}")
+    else:
+        revoke_access(client, channel_id=args.channel_id, user_ids=users)
+        print(f"revoked VIEW_CHANNEL on channel {args.channel_id} from {', '.join(users)}")
+    return 0
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "status":
+        status = build_status(args.manifest)
+        if args.json_output:
+            print(json.dumps(status, indent=2, sort_keys=True))
+        else:
+            print(render_status(status))
+        return 0
+
+    if args.command == "invite-url":
+        manifest = optional_manifest(args.manifest)
+        url = invite_url_command(
+            client_id=args.client_id,
+            sync_install_params=args.sync_install_params,
+            manifest=manifest,
+        )
+        print(url)
+        return 0
+
+    if args.command == "doctor":
+        return _handle_doctor(args.manifest)
+
+    if args.command == "bot-profile":
+        manifest, _, client = _api_client(args.manifest)
+        guild_id = require_guild_id(manifest)
+        if args.sync:
+            username = args.username
+            application_name = args.application_name
+            nick = args.nick
+            if args.name is not None:
+                if username is None:
+                    username = args.name
+                if application_name is None:
+                    application_name = args.name
+                if nick is None:
+                    nick = args.name
+            profile = sync_bot_profile(
+                client,
+                guild_id,
+                username=username,
+                application_name=application_name,
+                nick=nick,
+            )
+        else:
+            if any(
+                value is not None
+                for value in (args.name, args.username, args.application_name, args.nick)
+            ):
+                raise ConfigError(
+                    "profile target values were provided without --sync; "
+                    "use `bot-profile --sync ...` to update Discord"
+                )
+            profile = get_bot_profile(client, guild_id)
+        print(render_bot_profile(profile))
+        return 0
+
+    if args.command == "channel":
+        return _handle_channel(args)
+
+    if args.command == "access":
+        return _handle_access(args)
+
+    raise ConfigError("no command provided; run `theVoid --help`")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.version:
+        print(__version__)
+        return 0
+    try:
+        return _dispatch(args)
+    except (ConfigError, ChannelError, DiscordAPIError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
