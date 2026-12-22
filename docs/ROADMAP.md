@@ -21,7 +21,7 @@ El objetivo final es que el bot administre la estructura del servidor **a favor 
 ## Hitos (Milestones)
 
 ### `v0.1.0` — Fundación: Control Plane CLI y Skill
-- **Estado:** Planificado (Issues actuales del backlog).
+- **Estado:** Completado (`2026-12-21`).
 - **Alcance:**
   - Gobernanza inicial: ADRs `0001`–`0003`, checklist del Discord Developer Portal (`docs/DISCORD_BOT_SETUP.md`) y `CHANGELOG.md`.
   - Núcleo CLI `theVoid` (Python `>=3.11`, stdlib-only, Discord REST API v10) con `status`, `invite-url`, `doctor`, `bot-profile`, `channel` y `access`.

@@ -32,4 +32,4 @@ theVoid --version
 
 ## Status
 
-`v0.1.0` implementation in progress on `dev`.
+`v0.1.0` released (`main` + `dev`). Next milestone: `v0.2.0` (see [docs/ROADMAP.md](docs/ROADMAP.md)).
