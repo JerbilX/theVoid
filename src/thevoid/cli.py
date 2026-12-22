@@ -33,7 +33,11 @@ from thevoid.config import ConfigError, credentials_path, resolve_manifest_path
 from thevoid.discord_client import DiscordAPIError, DiscordClient
 from thevoid.doctor import DoctorReport, credential_check, format_report, run_doctor
 from thevoid.gateway import GatewayClient, GatewayError
-from thevoid.slash_commands import SlashCommandError, sync_guild_commands
+from thevoid.slash_commands import (
+    SlashCommandError,
+    register_slash_command_handlers,
+    sync_guild_commands,
+)
 from thevoid.sync import SyncError, mirror_sync, run_sync
 
 
@@ -301,6 +305,9 @@ def _handle_daemon(args: argparse.Namespace) -> int:
     credentials = require_credentials(manifest)
     client = DiscordClient(credentials.bot_token)
     gateway = GatewayClient(client, credentials.bot_token)
+    register_slash_command_handlers(
+        gateway, client, manifest, credentials=credentials
+    )
     asyncio.run(_run_daemon(gateway))
     return 0
 

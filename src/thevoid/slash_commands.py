@@ -1,8 +1,26 @@
 # Ref: docs/adr/0004-lightweight-gateway-daemon-runtime.md
 from __future__ import annotations
 
-from typing import Any, Sequence
+import asyncio
+from typing import Any, MutableMapping, Sequence
 
+from thevoid.channels import (
+    ChannelError,
+    create_managed_channel,
+    grant_access,
+    parse_topic_mark,
+)
+from thevoid.discord_client import DiscordAPIError
+from thevoid.permissions import (
+    ADMINISTRATOR,
+    MANAGE_CHANNELS,
+    MANAGE_ROLES,
+    READ_MESSAGE_HISTORY,
+    SEND_MESSAGES,
+    VIEW_CHANNEL,
+)
+
+APPLICATION_COMMAND = 2
 CHAT_INPUT = 1
 STRING = 3
 BOOLEAN = 5
@@ -12,6 +30,9 @@ CHANNEL_MESSAGE_WITH_SOURCE = 4
 DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE = 5
 EPHEMERAL_FLAG = 64
 GUILD_TEXT_CHANNEL_TYPE = 0
+
+INVITE_OVERWRITE_ALLOW = VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
+OPERATOR_PERMISSION_BITS = ADMINISTRATOR | MANAGE_CHANNELS | MANAGE_ROLES
 
 SUPPORTED_LOCALES = ("en", "es")
 DEFAULT_TEMPLATE_KEYS = ("scene", "tavern", "plot")
@@ -281,3 +302,438 @@ def send_ephemeral_followup(
     _require_text(content, "content")
     payload = {"content": content, "flags": EPHEMERAL_FLAG}
     return client.create_followup_message(application_id, interaction_token, payload)
+
+
+# Ref: docs/adr/0001-least-privilege-discord-control-plane.md
+# Ref: docs/adr/0002-binary-ic-ooc-taxonomy-and-mirror.md
+
+_HANDLER_TEXT = {
+    "en": {
+        "unknown_command": "Unsupported command '/{name}'.",
+        "missing_invoker": "Could not identify the invoking user.",
+        "create_missing_name": "Missing required option 'name'.",
+        "create_ok": "Created {mode} [IC] channel <#{channel_id}> (template: `{template}`).",
+        "mode_public": "public",
+        "mode_restricted": "restricted",
+        "invite_missing_user": "Missing required option 'user'.",
+        "invite_missing_channel": "Could not determine the target [IC] channel.",
+        "invite_denied": "You must be the room creator or an authorized operator to invite players to <#{channel_id}>.",
+        "invite_not_ic": "Channel <#{channel_id}> is not a managed [IC] text channel.",
+        "invite_ok": "Granted access to <@{user_id}> in <#{channel_id}>.",
+        "error_api": "Discord API error while executing '/{command}': {detail}",
+        "error_validation": "Cannot execute '/{command}': {detail}",
+        "error_unexpected": "Unexpected error while executing '/{command}'.",
+    },
+    "es": {
+        "unknown_command": "Comando no soportado '/{name}'.",
+        "missing_invoker": "No se pudo identificar al usuario invocador.",
+        "create_missing_name": "Falta la opción obligatoria 'name'.",
+        "create_ok": "Se creó el canal [IC] {mode} <#{channel_id}> (plantilla: `{template}`).",
+        "mode_public": "público",
+        "mode_restricted": "restringido",
+        "invite_missing_user": "Falta la opción obligatoria 'user'.",
+        "invite_missing_channel": "No se pudo determinar el canal [IC] destino.",
+        "invite_denied": "Debes ser el creador de la sala u operador autorizado para invitar jugadores a <#{channel_id}>.",
+        "invite_not_ic": "El canal <#{channel_id}> no es un canal de texto [IC] gestionado.",
+        "invite_ok": "Se otorgó acceso a <@{user_id}> en <#{channel_id}>.",
+        "error_api": "Error de la API de Discord al ejecutar '/{command}': {detail}",
+        "error_validation": "No se pudo ejecutar '/{command}': {detail}",
+        "error_unexpected": "Error inesperado al ejecutar '/{command}'.",
+    },
+}
+
+
+def _handler_messages(locale: Any) -> dict[str, str]:
+    key = locale if isinstance(locale, str) and locale in _HANDLER_TEXT else "en"
+    return _HANDLER_TEXT[key]
+
+
+def _redact_secrets(text: str, *secrets: str | None) -> str:
+    result = text
+    for secret in secrets:
+        if isinstance(secret, str) and secret:
+            result = result.replace(secret, "[REDACTED]")
+    return result
+
+
+def _extract_options(data: dict[str, Any]) -> dict[str, Any]:
+    raw_options = data.get("options")
+    if not isinstance(raw_options, list):
+        return {}
+    options: dict[str, Any] = {}
+    for entry in raw_options:
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+            options[entry["name"]] = entry.get("value")
+    return options
+
+
+def _extract_invoker_id(interaction: dict[str, Any]) -> str | None:
+    member = interaction.get("member")
+    if isinstance(member, dict):
+        user = member.get("user")
+        if isinstance(user, dict) and user.get("id"):
+            return str(user["id"]).strip() or None
+    user = interaction.get("user")
+    if isinstance(user, dict) and user.get("id"):
+        return str(user["id"]).strip() or None
+    return None
+
+
+def _has_operator_permissions(interaction: dict[str, Any]) -> bool:
+    member = interaction.get("member")
+    if not isinstance(member, dict):
+        return False
+    raw_perms = member.get("permissions")
+    if raw_perms is None or isinstance(raw_perms, bool):
+        return False
+    try:
+        perms = int(raw_perms)
+    except (TypeError, ValueError):
+        return False
+    return bool(perms & OPERATOR_PERMISSION_BITS)
+
+
+def _is_authorized_for_invite(
+    invoker_id: str,
+    channel_id: str,
+    interaction: dict[str, Any],
+    manifest: Any,
+    room_owners: MutableMapping[str, str],
+) -> bool:
+    owner_id = _clean_id(getattr(manifest, "owner_id", None), "manifest.owner_id")
+    if owner_id and invoker_id == owner_id:
+        return True
+    if room_owners.get(channel_id) == invoker_id:
+        return True
+    return _has_operator_permissions(interaction)
+
+
+def _resolve_category_id(manifest: Any, explicit: str | None) -> str | None:
+    if explicit is not None:
+        return _clean_id(explicit, "category_id")
+    raw = getattr(manifest, "raw", None)
+    if isinstance(raw, dict):
+        for key in ("category_id", "rp_category_id"):
+            value = _clean_id(raw.get(key), f"manifest.{key}")
+            if value:
+                return value
+    return None
+
+
+def _template_default_restricted(template_key: str) -> bool:
+    from thevoid.channels import IC_TEMPLATES
+
+    entry = IC_TEMPLATES.get(template_key)
+    if isinstance(entry, dict) or hasattr(entry, "get"):
+        return bool(entry.get("default_restricted", False))
+    return False
+
+
+def _format_error(
+    messages: dict[str, str],
+    command: str,
+    exc: Exception,
+    *secrets: str | None,
+) -> str:
+    if isinstance(exc, DiscordAPIError):
+        detail = _redact_secrets(str(exc), *secrets)
+        return messages["error_api"].format(command=command, detail=detail)
+    if isinstance(exc, (ChannelError, SlashCommandError, ValueError)):
+        detail = _redact_secrets(str(exc), *secrets)
+        return messages["error_validation"].format(command=command, detail=detail)
+    return messages["error_unexpected"].format(command=command)
+
+
+def _resolve_interaction_app_id(
+    interaction: dict[str, Any],
+    client: Any,
+    manifest: Any,
+    credentials: Any,
+    application_id: str | None,
+) -> str:
+    from_payload = _clean_id(interaction.get("application_id"), "interaction.application_id")
+    if from_payload:
+        return from_payload
+    return _resolve_application_id(client, manifest, credentials, application_id)
+
+
+def _handle_create_interaction(
+    client: Any,
+    manifest: Any,
+    interaction: dict[str, Any],
+    *,
+    interaction_id: str,
+    interaction_token: str,
+    application_id: str,
+    options: dict[str, Any],
+    messages: dict[str, str],
+    category_id: str | None,
+    room_owners: MutableMapping[str, str],
+    bot_token: str | None,
+) -> None:
+    invoker_id = _extract_invoker_id(interaction)
+    if not invoker_id:
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["missing_invoker"],
+        )
+        return
+
+    raw_name = options.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["create_missing_name"],
+        )
+        return
+
+    raw_template = options.get("template")
+    template_key = raw_template.strip() if isinstance(raw_template, str) and raw_template.strip() else "scene"
+    raw_restricted = options.get("restricted")
+    restricted = raw_restricted if isinstance(raw_restricted, bool) else None
+    raw_topic = options.get("topic")
+    topic = raw_topic if isinstance(raw_topic, str) else None
+
+    should_restrict = (
+        restricted is True
+        or (restricted is None and _template_default_restricted(template_key))
+    )
+    allow_user_ids = (invoker_id,) if should_restrict else ()
+
+    defer_ephemeral(
+        client,
+        interaction_id=interaction_id,
+        interaction_token=interaction_token,
+    )
+
+    try:
+        resolved_category = _resolve_category_id(manifest, category_id)
+        created = create_managed_channel(
+            client,
+            manifest,
+            name=raw_name.strip(),
+            mark="ic",
+            channel_type="text",
+            category_id=resolved_category,
+            topic=topic,
+            restricted=restricted,
+            allow_user_ids=allow_user_ids,
+            template=template_key,
+        )
+        created_id = str(created["id"])
+        if should_restrict:
+            room_owners[created_id] = invoker_id
+        mode = messages["mode_restricted"] if should_restrict else messages["mode_public"]
+        content = messages["create_ok"].format(
+            mode=mode,
+            channel_id=created_id,
+            template=template_key,
+        )
+    except Exception as exc:
+        content = _format_error(
+            messages, "create", exc, bot_token, interaction_token
+        )
+
+    edit_deferred_response(
+        client,
+        application_id=application_id,
+        interaction_token=interaction_token,
+        content=content,
+    )
+
+
+def _handle_invite_interaction(
+    client: Any,
+    manifest: Any,
+    interaction: dict[str, Any],
+    *,
+    interaction_id: str,
+    interaction_token: str,
+    application_id: str,
+    options: dict[str, Any],
+    messages: dict[str, str],
+    room_owners: MutableMapping[str, str],
+    bot_token: str | None,
+) -> None:
+    invoker_id = _extract_invoker_id(interaction)
+    if not invoker_id:
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["missing_invoker"],
+        )
+        return
+
+    raw_user = options.get("user")
+    target_user_id = str(raw_user).strip() if raw_user is not None else ""
+    if not target_user_id:
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["invite_missing_user"],
+        )
+        return
+
+    raw_channel = options.get("channel") or interaction.get("channel_id")
+    target_channel_id = str(raw_channel).strip() if raw_channel is not None else ""
+    if not target_channel_id:
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["invite_missing_channel"],
+        )
+        return
+
+    if not _is_authorized_for_invite(
+        invoker_id, target_channel_id, interaction, manifest, room_owners
+    ):
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["invite_denied"].format(channel_id=target_channel_id),
+        )
+        return
+
+    defer_ephemeral(
+        client,
+        interaction_id=interaction_id,
+        interaction_token=interaction_token,
+    )
+
+    try:
+        channel = client.get_channel(target_channel_id)
+        if (
+            not isinstance(channel, dict)
+            or int(channel.get("type", -1)) != GUILD_TEXT_CHANNEL_TYPE
+            or parse_topic_mark(channel.get("topic")) != "ic"
+        ):
+            content = messages["invite_not_ic"].format(channel_id=target_channel_id)
+        else:
+            grant_access(
+                client,
+                channel_id=target_channel_id,
+                user_ids=(target_user_id,),
+                allow_bits=INVITE_OVERWRITE_ALLOW,
+            )
+            content = messages["invite_ok"].format(
+                user_id=target_user_id,
+                channel_id=target_channel_id,
+            )
+    except Exception as exc:
+        content = _format_error(
+            messages, "invite", exc, bot_token, interaction_token
+        )
+
+    edit_deferred_response(
+        client,
+        application_id=application_id,
+        interaction_token=interaction_token,
+        content=content,
+    )
+
+
+def handle_interaction(
+    client: Any,
+    manifest: Any,
+    interaction: dict[str, Any],
+    *,
+    credentials: Any = None,
+    application_id: str | None = None,
+    category_id: str | None = None,
+    room_owners: MutableMapping[str, str] | None = None,
+) -> None:
+    if not isinstance(interaction, dict):
+        raise SlashCommandError("interaction payload must be a JSON object")
+    if interaction.get("type") != APPLICATION_COMMAND:
+        return
+
+    interaction_id = _require_text(interaction.get("id"), "interaction.id")
+    interaction_token = _require_text(interaction.get("token"), "interaction.token")
+    data = interaction.get("data")
+    if not isinstance(data, dict):
+        raise SlashCommandError("interaction payload is missing 'data' object")
+    command_name = _require_text(data.get("name"), "interaction.data.name").strip().lower()
+    messages = _handler_messages(getattr(manifest, "locale", "en"))
+    owners = room_owners if room_owners is not None else {}
+    bot_token = getattr(credentials, "bot_token", None) if credentials is not None else None
+    options = _extract_options(data)
+
+    if command_name not in ("create", "invite"):
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["unknown_command"].format(name=command_name),
+        )
+        return
+
+    resolved_app_id = _resolve_interaction_app_id(
+        interaction, client, manifest, credentials, application_id
+    )
+
+    if command_name == "create":
+        _handle_create_interaction(
+            client,
+            manifest,
+            interaction,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            application_id=resolved_app_id,
+            options=options,
+            messages=messages,
+            category_id=category_id,
+            room_owners=owners,
+            bot_token=bot_token,
+        )
+        return
+
+    _handle_invite_interaction(
+        client,
+        manifest,
+        interaction,
+        interaction_id=interaction_id,
+        interaction_token=interaction_token,
+        application_id=resolved_app_id,
+        options=options,
+        messages=messages,
+        room_owners=owners,
+        bot_token=bot_token,
+    )
+
+
+def register_slash_command_handlers(
+    gateway: Any,
+    client: Any,
+    manifest: Any,
+    *,
+    credentials: Any = None,
+    application_id: str | None = None,
+    category_id: str | None = None,
+    room_owners: MutableMapping[str, str] | None = None,
+) -> dict[str, str]:
+    owners: dict[str, str] | MutableMapping[str, str] = (
+        room_owners if room_owners is not None else {}
+    )
+
+    async def _on_interaction_create(interaction: dict[str, Any]) -> None:
+        await asyncio.to_thread(
+            handle_interaction,
+            client,
+            manifest,
+            interaction,
+            credentials=credentials,
+            application_id=application_id,
+            category_id=category_id,
+            room_owners=owners,
+        )
+
+    gateway.on("INTERACTION_CREATE", _on_interaction_create)
+    return owners  # type: ignore[return-value]

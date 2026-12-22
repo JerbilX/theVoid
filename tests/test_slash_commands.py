@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import unittest
@@ -6,7 +7,16 @@ from email.message import Message
 from types import SimpleNamespace
 
 from thevoid.discord_client import DiscordAPIError, DiscordClient
+from thevoid.gateway import GatewayClient
+from thevoid.permissions import (
+    BOT_OVERWRITE_ALLOW,
+    MANAGE_CHANNELS,
+    READ_MESSAGE_HISTORY,
+    SEND_MESSAGES,
+    VIEW_CHANNEL,
+)
 from thevoid.slash_commands import (
+    APPLICATION_COMMAND,
     BOOLEAN,
     CHANNEL,
     CHANNEL_MESSAGE_WITH_SOURCE,
@@ -14,12 +24,15 @@ from thevoid.slash_commands import (
     DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
     DEFAULT_TEMPLATE_KEYS,
     EPHEMERAL_FLAG,
+    INVITE_OVERWRITE_ALLOW,
     STRING,
     USER,
     SlashCommandError,
     build_command_schemas,
     defer_ephemeral,
     edit_deferred_response,
+    handle_interaction,
+    register_slash_command_handlers,
     reply_ephemeral,
     send_ephemeral_followup,
     sync_guild_commands,
@@ -441,6 +454,508 @@ class InteractionHelperTests(unittest.TestCase):
             client.bulk_overwrite_guild_commands("200", "100", [])
         with self.assertRaises(ValueError):
             client.bulk_overwrite_guild_commands("", "100", [{"name": "create"}])
+
+
+class FakeGatewayTransport:
+    def __init__(self, frames, on_stop=None):
+        self.frames = list(frames)
+        self.sent = []
+        self.closed_codes = []
+        self.connected_urls = []
+        self._index = 0
+        self._on_stop = on_stop
+
+    async def connect(self, url):
+        self.connected_urls.append(url)
+
+    async def recv(self):
+        if self._index < len(self.frames):
+            frame = self.frames[self._index]
+            self._index += 1
+            return json.dumps(frame)
+        if self._on_stop is not None:
+            self._on_stop()
+        await asyncio.sleep(30)
+
+    async def send(self, data):
+        self.sent.append(json.loads(data))
+
+    async def close(self, code=1000):
+        self.closed_codes.append(code)
+
+
+def _interaction_manifest(locale="en", guild_id="100", client_id="200", owner_id="900", raw=None):
+    return SimpleNamespace(
+        locale=locale,
+        guild_id=guild_id,
+        client_id=client_id,
+        owner_id=owner_id,
+        raw=raw if raw is not None else {},
+    )
+
+
+def _interaction(
+    name,
+    options=None,
+    *,
+    interaction_id="int-1",
+    token=INTERACTION_TOKEN,
+    application_id="200",
+    channel_id="500",
+    user_id="400",
+    permissions="0",
+):
+    return {
+        "id": interaction_id,
+        "type": APPLICATION_COMMAND,
+        "token": token,
+        "application_id": application_id,
+        "channel_id": channel_id,
+        "data": {
+            "name": name,
+            "options": options or [],
+        },
+        "member": {
+            "user": {"id": user_id},
+            "permissions": str(permissions),
+        },
+    }
+
+
+def _find_overwrite(overwrites, target_id, target_type):
+    for entry in overwrites:
+        if entry["id"] == str(target_id) and entry["type"] == target_type:
+            return entry
+    return None
+
+
+class SlashCommandHandlerTests(unittest.TestCase):
+    def test_create_public_scene_in_configured_category_with_dual_ic_mark(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),  # defer callback
+                FakeResponse({"id": "700"}),  # GET /users/@me (bot id)
+                FakeResponse({"id": "801", "name": "moonlit-road"}),  # POST /guilds/100/channels
+                FakeResponse({"id": "901"}),  # POST /channels/801/messages (pinned notice)
+                FakeResponse(b""),  # PUT /channels/801/pins/901
+                FakeResponse({"content": "ok"}),  # PATCH @original
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        owners = {}
+        manifest_obj = _interaction_manifest(raw={"category_id": "333"})
+        handle_interaction(
+            client,
+            manifest_obj,
+            _interaction(
+                "create",
+                [
+                    {"name": "name", "value": "moonlit-road"},
+                    {"name": "template", "value": "scene"},
+                ],
+            ),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+            room_owners=owners,
+        )
+        self.assertEqual(len(opener.requests), 6)
+
+        defer_payload = json.loads(opener.requests[0].data.decode("utf-8"))
+        self.assertEqual(
+            defer_payload,
+            {
+                "type": DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+                "data": {"flags": EPHEMERAL_FLAG},
+            },
+        )
+
+        create_payload = json.loads(opener.requests[2].data.decode("utf-8"))
+        self.assertEqual(create_payload["parent_id"], "333")
+        self.assertTrue(create_payload["topic"].startswith("[IC] "))
+        bot_ow = _find_overwrite(create_payload["permission_overwrites"], "700", 1)
+        self.assertIsNotNone(bot_ow)
+        self.assertEqual(int(bot_ow["allow"]) & BOT_OVERWRITE_ALLOW, BOT_OVERWRITE_ALLOW)
+        self.assertIsNone(_find_overwrite(create_payload["permission_overwrites"], "100", 0))
+        self.assertNotIn("801", owners)
+
+        final_payload = json.loads(opener.requests[5].data.decode("utf-8"))
+        self.assertIn("<#801>", final_payload["content"])
+        self.assertIn("public", final_payload["content"])
+
+    def test_create_restricted_plot_grants_creator_and_bot_overwrites(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),  # defer callback
+                FakeResponse({"id": "700"}),  # GET /users/@me
+                FakeResponse({"id": "802", "name": "secret-vault"}),  # POST channel
+                FakeResponse({"id": "902"}),  # POST pinned notice
+                FakeResponse(b""),  # PUT pin
+                FakeResponse({"content": "ok"}),  # PATCH @original
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        owners = {}
+        handle_interaction(
+            client,
+            _interaction_manifest(locale="es"),
+            _interaction(
+                "create",
+                [
+                    {"name": "name", "value": "secret-vault"},
+                    {"name": "template", "value": "plot"},
+                ],
+                user_id="444",
+            ),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+            category_id="555",
+            room_owners=owners,
+        )
+        create_payload = json.loads(opener.requests[2].data.decode("utf-8"))
+        self.assertEqual(create_payload["parent_id"], "555")
+        self.assertTrue(create_payload["topic"].startswith("[IC] "))
+        overwrites = create_payload["permission_overwrites"]
+        everyone_ow = _find_overwrite(overwrites, "100", 0)
+        bot_ow = _find_overwrite(overwrites, "700", 1)
+        creator_ow = _find_overwrite(overwrites, "444", 1)
+        self.assertIsNotNone(everyone_ow)
+        self.assertEqual(int(everyone_ow["deny"]) & VIEW_CHANNEL, VIEW_CHANNEL)
+        self.assertIsNotNone(bot_ow)
+        self.assertEqual(int(bot_ow["allow"]) & BOT_OVERWRITE_ALLOW, BOT_OVERWRITE_ALLOW)
+        self.assertIsNotNone(creator_ow)
+        self.assertEqual(int(creator_ow["allow"]) & VIEW_CHANNEL, VIEW_CHANNEL)
+        self.assertEqual(owners["802"], "444")
+
+        final_payload = json.loads(opener.requests[5].data.decode("utf-8"))
+        self.assertIn("<#802>", final_payload["content"])
+        self.assertIn("restringido", final_payload["content"])
+
+    def test_create_missing_name_replies_immediately_ephemeral(self):
+        opener = FakeUrlopen([FakeResponse(b"")])
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(),
+            _interaction("create", []),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 1)
+        payload = json.loads(opener.requests[0].data.decode("utf-8"))
+        self.assertEqual(payload["type"], CHANNEL_MESSAGE_WITH_SOURCE)
+        self.assertEqual(payload["data"]["flags"], EPHEMERAL_FLAG)
+
+    def test_create_api_error_redacts_secrets_and_omits_traceback(self):
+        error = make_http_error(
+            "https://discord.com/api/v10/guilds/100/channels",
+            403,
+            "Forbidden",
+            body=json.dumps(
+                {"message": f"Missing Permissions for {TOKEN} and {INTERACTION_TOKEN}", "code": 50013}
+            ).encode("utf-8"),
+        )
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),  # defer callback
+                FakeResponse({"id": "700"}),  # GET /users/@me
+                error,  # POST channel fails
+                FakeResponse({"content": "err"}),  # PATCH @original
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(),
+            _interaction("create", [{"name": "name", "value": "blocked-room"}]),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        final_payload = json.loads(opener.requests[3].data.decode("utf-8"))
+        content = final_payload["content"]
+        self.assertNotIn(TOKEN, content)
+        self.assertNotIn(INTERACTION_TOKEN, content)
+        self.assertNotIn("Traceback", content)
+        self.assertIn("403", content)
+
+    def test_invite_by_owner_grants_explicit_bits_and_preserves_bot_overwrite(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),  # defer callback
+                FakeResponse(
+                    {
+                        "id": "802",
+                        "guild_id": "100",
+                        "type": 0,
+                        "topic": "[IC] Private plot",
+                        "permission_overwrites": [
+                            {"id": "100", "type": 0, "allow": "0", "deny": str(VIEW_CHANNEL)},
+                            {"id": "700", "type": 1, "allow": str(BOT_OVERWRITE_ALLOW), "deny": "0"},
+                        ],
+                    }
+                ),  # GET /channels/802 (validation)
+                FakeResponse(
+                    {
+                        "id": "802",
+                        "guild_id": "100",
+                        "type": 0,
+                        "topic": "[IC] Private plot",
+                        "permission_overwrites": [
+                            {"id": "100", "type": 0, "allow": "0", "deny": str(VIEW_CHANNEL)},
+                            {"id": "700", "type": 1, "allow": str(BOT_OVERWRITE_ALLOW), "deny": "0"},
+                        ],
+                    }
+                ),  # GET /channels/802 (grant_access)
+                FakeResponse({"id": "700"}),  # GET /users/@me
+                FakeResponse({"id": "802"}),  # PATCH /channels/802
+                FakeResponse({"content": "ok"}),  # PATCH @original
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        owners = {"802": "444"}
+        handle_interaction(
+            client,
+            _interaction_manifest(),
+            _interaction(
+                "invite",
+                [{"name": "user", "value": "555"}],
+                channel_id="802",
+                user_id="444",
+            ),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+            room_owners=owners,
+        )
+        patch_payload = json.loads(opener.requests[4].data.decode("utf-8"))
+        overwrites = patch_payload["permission_overwrites"]
+        invited_ow = _find_overwrite(overwrites, "555", 1)
+        bot_ow = _find_overwrite(overwrites, "700", 1)
+        self.assertIsNotNone(invited_ow)
+        expected = VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
+        self.assertEqual(INVITE_OVERWRITE_ALLOW, expected)
+        self.assertEqual(int(invited_ow["allow"]) & expected, expected)
+        self.assertIsNotNone(bot_ow)
+        self.assertEqual(int(bot_ow["allow"]) & BOT_OVERWRITE_ALLOW, BOT_OVERWRITE_ALLOW)
+        final_payload = json.loads(opener.requests[5].data.decode("utf-8"))
+        self.assertIn("<@555>", final_payload["content"])
+        self.assertIn("<#802>", final_payload["content"])
+
+    def test_invite_authorized_by_manage_channels_operator(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),  # defer
+                FakeResponse(
+                    {
+                        "id": "802",
+                        "guild_id": "100",
+                        "type": 0,
+                        "topic": "[IC] Plot",
+                        "permission_overwrites": [],
+                    }
+                ),
+                FakeResponse(
+                    {
+                        "id": "802",
+                        "guild_id": "100",
+                        "type": 0,
+                        "topic": "[IC] Plot",
+                        "permission_overwrites": [],
+                    }
+                ),
+                FakeResponse({"id": "700"}),
+                FakeResponse({"id": "802"}),
+                FakeResponse({"content": "ok"}),
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(owner_id="999"),
+            _interaction(
+                "invite",
+                [{"name": "user", "value": "555"}, {"name": "channel", "value": "802"}],
+                user_id="321",
+                permissions=str(MANAGE_CHANNELS),
+            ),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+            room_owners={},
+        )
+        patch_payload = json.loads(opener.requests[4].data.decode("utf-8"))
+        self.assertIsNotNone(_find_overwrite(patch_payload["permission_overwrites"], "700", 1))
+        self.assertIsNotNone(_find_overwrite(patch_payload["permission_overwrites"], "555", 1))
+
+    def test_invite_denied_without_owner_or_operator_role(self):
+        opener = FakeUrlopen([FakeResponse(b"")])
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(owner_id="999"),
+            _interaction(
+                "invite",
+                [{"name": "user", "value": "555"}],
+                channel_id="802",
+                user_id="123",
+                permissions="0",
+            ),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+            room_owners={"802": "444"},
+        )
+        self.assertEqual(len(opener.requests), 1)
+        payload = json.loads(opener.requests[0].data.decode("utf-8"))
+        self.assertEqual(payload["type"], CHANNEL_MESSAGE_WITH_SOURCE)
+        self.assertEqual(payload["data"]["flags"], EPHEMERAL_FLAG)
+
+    def test_invite_rejects_ooc_channel(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),  # defer
+                FakeResponse(
+                    {
+                        "id": "803",
+                        "guild_id": "100",
+                        "type": 0,
+                        "topic": "[OOC] General chat",
+                        "permission_overwrites": [],
+                    }
+                ),
+                FakeResponse({"content": "err"}),  # PATCH @original
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(owner_id="444"),
+            _interaction(
+                "invite",
+                [{"name": "user", "value": "555"}],
+                channel_id="803",
+                user_id="444",
+            ),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 3)
+        final_payload = json.loads(opener.requests[2].data.decode("utf-8"))
+        self.assertIn("803", final_payload["content"])
+        self.assertIn("[IC]", final_payload["content"])
+
+    def test_unknown_command_replies_ephemeral(self):
+        opener = FakeUrlopen([FakeResponse(b"")])
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(),
+            _interaction("mystery"),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 1)
+        payload = json.loads(opener.requests[0].data.decode("utf-8"))
+        self.assertEqual(payload["type"], CHANNEL_MESSAGE_WITH_SOURCE)
+        self.assertEqual(payload["data"]["flags"], EPHEMERAL_FLAG)
+        self.assertIn("mystery", payload["data"]["content"])
+
+    def test_gateway_dispatches_create_and_invite_end_to_end(self):
+        opener = FakeUrlopen(
+            [
+                # GET /gateway/bot
+                FakeResponse(
+                    {
+                        "url": "wss://gateway.discord.gg",
+                        "session_start_limit": {"remaining": 100},
+                    }
+                ),
+                # /create
+                FakeResponse(b""),
+                FakeResponse({"id": "700"}),
+                FakeResponse({"id": "810", "name": "night-court"}),
+                FakeResponse({"id": "910"}),
+                FakeResponse(b""),
+                FakeResponse({"content": "created"}),
+                # /invite
+                FakeResponse(b""),
+                FakeResponse(
+                    {
+                        "id": "810",
+                        "guild_id": "100",
+                        "type": 0,
+                        "topic": "[IC] Private plot",
+                        "permission_overwrites": [
+                            {"id": "100", "type": 0, "allow": "0", "deny": str(VIEW_CHANNEL)},
+                            {"id": "700", "type": 1, "allow": str(BOT_OVERWRITE_ALLOW), "deny": "0"},
+                        ],
+                    }
+                ),
+                FakeResponse(
+                    {
+                        "id": "810",
+                        "guild_id": "100",
+                        "type": 0,
+                        "topic": "[IC] Private plot",
+                        "permission_overwrites": [
+                            {"id": "100", "type": 0, "allow": "0", "deny": str(VIEW_CHANNEL)},
+                            {"id": "700", "type": 1, "allow": str(BOT_OVERWRITE_ALLOW), "deny": "0"},
+                        ],
+                    }
+                ),
+                FakeResponse({"id": "700"}),
+                FakeResponse({"id": "810"}),
+                FakeResponse({"content": "invited"}),
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        frames = [
+            {"op": 10, "d": {"heartbeat_interval": 60000}},
+            {
+                "op": 0,
+                "s": 1,
+                "t": "READY",
+                "d": {"session_id": "sess-1", "resume_gateway_url": "wss://resume.discord.gg"},
+            },
+            {
+                "op": 0,
+                "s": 2,
+                "t": "INTERACTION_CREATE",
+                "d": _interaction(
+                    "create",
+                    [
+                        {"name": "name", "value": "night-court"},
+                        {"name": "template", "value": "plot"},
+                    ],
+                    interaction_id="int-create",
+                    user_id="444",
+                ),
+            },
+            {
+                "op": 0,
+                "s": 3,
+                "t": "INTERACTION_CREATE",
+                "d": _interaction(
+                    "invite",
+                    [{"name": "user", "value": "555"}],
+                    interaction_id="int-invite",
+                    channel_id="810",
+                    user_id="444",
+                ),
+            },
+        ]
+
+        async def _run():
+            gateway_ref = {}
+            transport = FakeGatewayTransport(frames, on_stop=lambda: gateway_ref["gw"].stop())
+            gateway = GatewayClient(
+                client,
+                TOKEN,
+                transport=transport,
+                sleep=lambda _: asyncio.sleep(0),
+                drain_timeout=2.0,
+            )
+            gateway_ref["gw"] = gateway
+            owners = register_slash_command_handlers(
+                gateway,
+                client,
+                _interaction_manifest(raw={"category_id": "333"}),
+                credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+            )
+            await gateway.run()
+            return gateway, owners
+
+        gateway, owners = asyncio.run(_run())
+        self.assertEqual(list(gateway.handler_errors), [])
+        self.assertEqual(owners["810"], "444")
+        self.assertEqual(len(opener.requests), 13)
 
 
 if __name__ == "__main__":

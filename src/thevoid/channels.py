@@ -530,6 +530,7 @@ def grant_access(
     *,
     channel_id: str,
     user_ids: Iterable[str],
+    allow_bits: int = VIEW_CHANNEL,
 ) -> dict[str, Any]:
     users = [str(user_id).strip() for user_id in user_ids if str(user_id).strip()]
     if not users:
@@ -555,8 +556,8 @@ def grant_access(
             overwrites,
             user_id,
             1,
-            allow_add=VIEW_CHANNEL,
-            deny_remove=VIEW_CHANNEL,
+            allow_add=allow_bits,
+            deny_remove=allow_bits,
         )
     return client.modify_channel(
         str(channel_id), {"permission_overwrites": overwrites}
