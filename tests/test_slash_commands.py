@@ -81,8 +81,13 @@ def make_http_error(url, code, message, *, body=b"", headers=None):
     )
 
 
-def manifest(locale="en", guild_id="100", client_id="200"):
-    return SimpleNamespace(locale=locale, guild_id=guild_id, client_id=client_id)
+def manifest(locale="en", guild_id="100", client_id="200", enabled_commands=("create", "invite")):
+    return SimpleNamespace(
+        locale=locale,
+        guild_id=guild_id,
+        client_id=client_id,
+        enabled_commands=enabled_commands,
+    )
 
 
 class CommandSchemaTests(unittest.TestCase):
@@ -99,7 +104,7 @@ class CommandSchemaTests(unittest.TestCase):
         }
         for locale in ("en", "es"):
             with self.subTest(locale=locale):
-                schemas = build_command_schemas(locale)
+                schemas = build_command_schemas(locale, enabled_commands=("create", "invite"))
                 self.assertEqual([schema["name"] for schema in schemas], ["create", "invite"])
                 self.assertNotIn("new", [schema["name"] for schema in schemas])
                 create, invite = schemas
@@ -136,7 +141,9 @@ class CommandSchemaTests(unittest.TestCase):
                 self.assertEqual(invite_options["channel"]["channel_types"], [0])
 
     def test_custom_template_keys_extend_choices(self):
-        schemas = build_command_schemas("en", template_keys=("tavern", "duel"))
+        schemas = build_command_schemas(
+            "en", template_keys=("tavern", "duel"), enabled_commands=("create",)
+        )
         template = schemas[0]["options"][1]
         self.assertEqual(
             [choice["value"] for choice in template["choices"]],
@@ -144,13 +151,25 @@ class CommandSchemaTests(unittest.TestCase):
         )
         self.assertEqual(template["choices"][1]["name"], "Duel")
 
-    def test_invalid_locale_and_template_keys_fail_loud(self):
+    def test_build_command_schemas_defaults_to_empty_and_filters_subset(self):
+        self.assertEqual(build_command_schemas("en"), [])
+        self.assertEqual(build_command_schemas("es", enabled_commands=()), [])
+        only_create = build_command_schemas("en", enabled_commands=("create",))
+        self.assertEqual([schema["name"] for schema in only_create], ["create"])
+        only_invite = build_command_schemas("en", enabled_commands=("invite",))
+        self.assertEqual([schema["name"] for schema in only_invite], ["invite"])
+
+    def test_invalid_locale_template_keys_and_enabled_commands_fail_loud(self):
         with self.assertRaises(SlashCommandError):
             build_command_schemas("fr")
         with self.assertRaises(SlashCommandError):
-            build_command_schemas("en", template_keys=())
+            build_command_schemas("en", template_keys=(), enabled_commands=("create",))
         with self.assertRaises(SlashCommandError):
-            build_command_schemas("en", template_keys="scene")
+            build_command_schemas("en", template_keys="scene", enabled_commands=("create",))
+        with self.assertRaises(SlashCommandError):
+            build_command_schemas("en", enabled_commands="create")
+        with self.assertRaises(SlashCommandError):
+            build_command_schemas("en", enabled_commands=("unknown",))
 
 
 class SyncGuildCommandsTests(unittest.TestCase):
@@ -180,7 +199,12 @@ class SyncGuildCommandsTests(unittest.TestCase):
                 self.assertEqual([entry["name"] for entry in payload], ["create", "invite"])
                 self.assertEqual(
                     [entry["description"] for entry in payload],
-                    [entry["description"] for entry in build_command_schemas(locale)],
+                    [
+                        entry["description"]
+                        for entry in build_command_schemas(
+                            locale, enabled_commands=("create", "invite")
+                        )
+                    ],
                 )
 
     def test_application_id_resolution_order(self):
@@ -236,6 +260,31 @@ class SyncGuildCommandsTests(unittest.TestCase):
         with self.assertRaises(SlashCommandError):
             sync_guild_commands(client, manifest(locale="fr"))
         self.assertEqual(opener.requests, [])
+
+    def test_sync_defaults_to_empty_list_to_clear_guild_commands(self):
+        opener = FakeUrlopen([FakeResponse([])])
+        client = DiscordClient(TOKEN, urlopen=opener)
+        manifest_without_commands = SimpleNamespace(
+            locale="en", guild_id="100", client_id="200"
+        )
+        result = sync_guild_commands(client, manifest_without_commands)
+        self.assertEqual(result, [])
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(opener.requests[0].get_method(), "PUT")
+        self.assertEqual(json.loads(opener.requests[0].data.decode("utf-8")), [])
+
+    def test_sync_filters_subset_and_rejects_unknown_command_before_network(self):
+        opener = FakeUrlopen([FakeResponse([{"id": "1", "name": "create"}])])
+        client = DiscordClient(TOKEN, urlopen=opener)
+        sync_guild_commands(client, manifest(enabled_commands=("create",)))
+        payload = json.loads(opener.requests[0].data.decode("utf-8"))
+        self.assertEqual([entry["name"] for entry in payload], ["create"])
+
+        empty_opener = FakeUrlopen([])
+        empty_client = DiscordClient(TOKEN, urlopen=empty_opener)
+        with self.assertRaises(SlashCommandError):
+            sync_guild_commands(empty_client, manifest(enabled_commands=("bogus",)))
+        self.assertEqual(empty_opener.requests, [])
 
     def test_bulk_overwrite_validates_response_shape(self):
         opener = FakeUrlopen([FakeResponse({"unexpected": True})])
@@ -451,7 +500,9 @@ class InteractionHelperTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.create_followup_message("", INTERACTION_TOKEN, {"content": "x"})
         with self.assertRaises(ValueError):
-            client.bulk_overwrite_guild_commands("200", "100", [])
+            client.bulk_overwrite_guild_commands("200", "100", "not-a-list")
+        with self.assertRaises(ValueError):
+            client.bulk_overwrite_guild_commands("200", "100", ["not-a-dict"])
         with self.assertRaises(ValueError):
             client.bulk_overwrite_guild_commands("", "100", [{"name": "create"}])
 
@@ -484,12 +535,20 @@ class FakeGatewayTransport:
         self.closed_codes.append(code)
 
 
-def _interaction_manifest(locale="en", guild_id="100", client_id="200", owner_id="900", raw=None):
+def _interaction_manifest(
+    locale="en",
+    guild_id="100",
+    client_id="200",
+    owner_id="900",
+    raw=None,
+    enabled_commands=("create", "invite"),
+):
     return SimpleNamespace(
         locale=locale,
         guild_id=guild_id,
         client_id=client_id,
         owner_id=owner_id,
+        enabled_commands=enabled_commands,
         raw=raw if raw is not None else {},
     )
 
@@ -846,6 +905,49 @@ class SlashCommandHandlerTests(unittest.TestCase):
         self.assertEqual(payload["type"], CHANNEL_MESSAGE_WITH_SOURCE)
         self.assertEqual(payload["data"]["flags"], EPHEMERAL_FLAG)
         self.assertIn("mystery", payload["data"]["content"])
+
+    def test_disabled_commands_reply_ephemeral_without_mutating_state(self):
+        for cmd, allowed, expected_locale, expected_word in (
+            ("create", (), "en", "disabled"),
+            ("invite", (), "es", "deshabilitado"),
+            ("invite", ("create",), "en", "disabled"),
+        ):
+            with self.subTest(cmd=cmd, allowed=allowed, locale=expected_locale):
+                opener = FakeUrlopen([FakeResponse(b"")])
+                client = DiscordClient(TOKEN, urlopen=opener)
+                owners = {}
+                handle_interaction(
+                    client,
+                    _interaction_manifest(locale=expected_locale, enabled_commands=allowed),
+                    _interaction(cmd, [{"name": "name", "value": "room"}]),
+                    credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+                    room_owners=owners,
+                )
+                self.assertEqual(len(opener.requests), 1)
+                self.assertEqual(owners, {})
+                payload = json.loads(opener.requests[0].data.decode("utf-8"))
+                self.assertEqual(payload["type"], CHANNEL_MESSAGE_WITH_SOURCE)
+                self.assertEqual(payload["data"]["flags"], EPHEMERAL_FLAG)
+                self.assertIn(cmd, payload["data"]["content"])
+                self.assertIn(expected_word, payload["data"]["content"])
+
+    def test_missing_enabled_commands_attribute_fails_closed(self):
+        opener = FakeUrlopen([FakeResponse(b"")])
+        client = DiscordClient(TOKEN, urlopen=opener)
+        manifest_without_attr = SimpleNamespace(
+            locale="en", guild_id="100", client_id="200", owner_id="900", raw={}
+        )
+        handle_interaction(
+            client,
+            manifest_without_attr,
+            _interaction("create", [{"name": "name", "value": "room"}]),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 1)
+        payload = json.loads(opener.requests[0].data.decode("utf-8"))
+        self.assertEqual(payload["type"], CHANNEL_MESSAGE_WITH_SOURCE)
+        self.assertEqual(payload["data"]["flags"], EPHEMERAL_FLAG)
+        self.assertIn("disabled", payload["data"]["content"])
 
     def test_gateway_dispatches_create_and_invite_end_to_end(self):
         opener = FakeUrlopen(

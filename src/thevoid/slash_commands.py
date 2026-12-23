@@ -10,6 +10,7 @@ from thevoid.channels import (
     grant_access,
     parse_topic_mark,
 )
+from thevoid.config import VALID_COMMANDS
 from thevoid.discord_client import DiscordAPIError
 from thevoid.permissions import (
     ADMINISTRATOR,
@@ -116,15 +117,41 @@ def _template_choices(locale: str, template_keys: Sequence[str]) -> list[dict[st
     return choices
 
 
+def _normalize_enabled_commands(enabled_commands: Any) -> tuple[str, ...]:
+    if enabled_commands is None:
+        return ()
+    if isinstance(enabled_commands, (str, bytes)) or not isinstance(enabled_commands, Sequence):
+        raise SlashCommandError(
+            "enabled_commands must be a sequence of command names "
+            f"(allowed: {', '.join(VALID_COMMANDS)}), got {type(enabled_commands).__name__}"
+        )
+    normalized: list[str] = []
+    for index, entry in enumerate(enabled_commands):
+        if not isinstance(entry, str):
+            raise SlashCommandError(
+                f"enabled_commands[{index}] must be a string, got {type(entry).__name__}"
+            )
+        command = entry.strip()
+        if command not in VALID_COMMANDS:
+            raise SlashCommandError(
+                f"unknown command {entry!r} in enabled_commands[{index}]; "
+                f"allowed: {', '.join(VALID_COMMANDS)}"
+            )
+        normalized.append(command)
+    return tuple(dict.fromkeys(normalized))
+
+
 def build_command_schemas(
     locale: str,
     *,
     template_keys: Sequence[str] = DEFAULT_TEMPLATE_KEYS,
+    enabled_commands: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     locale = _require_locale(locale)
+    enabled = set(_normalize_enabled_commands(enabled_commands))
     create = _COMMAND_TEXT[locale]["create"]
     invite = _COMMAND_TEXT[locale]["invite"]
-    return [
+    all_schemas = (
         {
             "name": "create",
             "description": create["description"],
@@ -177,7 +204,8 @@ def build_command_schemas(
                 },
             ],
         },
-    ]
+    )
+    return [schema for schema in all_schemas if schema["name"] in enabled]
 
 
 def _clean_id(value: Any, name: str) -> str | None:
@@ -230,7 +258,10 @@ def sync_guild_commands(
         raise SlashCommandError(
             "manifest is missing 'guild_id'; set the guild snowflake in .thevoid.json"
         )
-    schemas = build_command_schemas(getattr(manifest, "locale", None))
+    schemas = build_command_schemas(
+        getattr(manifest, "locale", None),
+        enabled_commands=getattr(manifest, "enabled_commands", ()),
+    )
     resolved_application_id = _resolve_application_id(
         client, manifest, credentials, application_id
     )
@@ -310,6 +341,7 @@ def send_ephemeral_followup(
 _HANDLER_TEXT = {
     "en": {
         "unknown_command": "Unsupported command '/{name}'.",
+        "disabled_command": "Command '/{name}' is disabled in this server.",
         "missing_invoker": "Could not identify the invoking user.",
         "create_missing_name": "Missing required option 'name'.",
         "create_ok": "Created {mode} [IC] channel <#{channel_id}> (template: `{template}`).",
@@ -326,6 +358,7 @@ _HANDLER_TEXT = {
     },
     "es": {
         "unknown_command": "Comando no soportado '/{name}'.",
+        "disabled_command": "El comando '/{name}' está deshabilitado en este servidor.",
         "missing_invoker": "No se pudo identificar al usuario invocador.",
         "create_missing_name": "Falta la opción obligatoria 'name'.",
         "create_ok": "Se creó el canal [IC] {mode} <#{channel_id}> (plantilla: `{template}`).",
@@ -666,12 +699,22 @@ def handle_interaction(
     bot_token = getattr(credentials, "bot_token", None) if credentials is not None else None
     options = _extract_options(data)
 
-    if command_name not in ("create", "invite"):
+    if command_name not in VALID_COMMANDS:
         reply_ephemeral(
             client,
             interaction_id=interaction_id,
             interaction_token=interaction_token,
             content=messages["unknown_command"].format(name=command_name),
+        )
+        return
+
+    enabled = set(_normalize_enabled_commands(getattr(manifest, "enabled_commands", ())))
+    if command_name not in enabled:
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["disabled_command"].format(name=command_name),
         )
         return
 

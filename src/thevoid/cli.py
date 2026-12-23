@@ -276,7 +276,7 @@ def _handle_commands(args: argparse.Namespace) -> int:
     )
     names = ", ".join(
         f"/{entry.get('name')}" for entry in synced if isinstance(entry, dict)
-    )
+    ) or "none"
     print(
         f"synced {len(synced)} guild command(s) for guild {manifest.guild_id} "
         f"({manifest.locale}): {names}"

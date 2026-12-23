@@ -13,6 +13,7 @@ DEFAULT_MIRROR_VISIBILITY = "public"
 VALID_MIRROR_VISIBILITIES = ("public", "private")
 DEFAULT_LOCALE = "en"
 VALID_LOCALES = ("en", "es")
+VALID_COMMANDS = ("create", "invite")
 SECRET_KEY_HINTS = ("token", "secret", "password")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -33,6 +34,7 @@ class Manifest:
     mirror_visibility: str
     mirror_path: Path
     name: str | None = None
+    enabled_commands: tuple[str, ...] = ()
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
@@ -101,6 +103,32 @@ def _find_secret_keys(value: Any, prefix: str = "") -> list[str]:
     return found
 
 
+def _parse_enabled_commands(raw: dict[str, Any], manifest_path: Path) -> tuple[str, ...]:
+    if "enabled_commands" not in raw:
+        return ()
+    value = raw["enabled_commands"]
+    if not isinstance(value, list):
+        raise ConfigError(
+            f"manifest {manifest_path} field 'enabled_commands' must be a list of strings "
+            f"(allowed: {', '.join(VALID_COMMANDS)}), got {type(value).__name__}"
+        )
+    normalized: list[str] = []
+    for index, entry in enumerate(value):
+        if not isinstance(entry, str):
+            raise ConfigError(
+                f"manifest {manifest_path} field 'enabled_commands[{index}]' must be a string, "
+                f"got {type(entry).__name__}"
+            )
+        command = entry.strip()
+        if command not in VALID_COMMANDS:
+            raise ConfigError(
+                f"manifest {manifest_path} field 'enabled_commands[{index}]' has unknown command "
+                f"{entry!r}; allowed: {', '.join(VALID_COMMANDS)}"
+            )
+        normalized.append(command)
+    return tuple(dict.fromkeys(normalized))
+
+
 def load_manifest(path: str | Path) -> Manifest:
     manifest_path = Path(path)
     if not manifest_path.exists():
@@ -160,6 +188,8 @@ def load_manifest(path: str | Path) -> Manifest:
     if name_value is not None and not isinstance(name_value, str):
         raise ConfigError(f"manifest {manifest_path} field 'name' must be a string")
 
+    enabled_commands = _parse_enabled_commands(raw, manifest_path)
+
     return Manifest(
         path=manifest_path,
         slug=slug_value,
@@ -170,6 +200,7 @@ def load_manifest(path: str | Path) -> Manifest:
         mirror_visibility=visibility_value,
         mirror_path=mirror_path,
         name=name_value,
+        enabled_commands=enabled_commands,
         raw=raw,
     )
 
