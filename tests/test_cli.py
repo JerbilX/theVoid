@@ -327,7 +327,17 @@ class CommandsSyncCliTests(TempWorkspace):
         return calls
 
     def test_commands_sync_bulk_overwrites_with_credentials_application_id(self):
-        self.write_manifest()
+        self.write_manifest(
+            {
+                "slug": "srv",
+                "name": "Server",
+                "guild_id": "100",
+                "client_id": "200",
+                "owner_id": "300",
+                "locale": "en",
+                "enabled_commands": ["create", "invite"],
+            }
+        )
         self.write_env(
             content="DISCORD_BOT_TOKEN=very-secret-token\nDISCORD_CLIENT_ID=555\n"
         )
@@ -344,6 +354,16 @@ class CommandsSyncCliTests(TempWorkspace):
         self.assertIn("/invite", out)
         self.assertNotIn("very-secret-token", out)
         self.assertNotIn("very-secret-token", err)
+
+    def test_commands_sync_defaults_to_empty_allowlist(self):
+        self.write_manifest()
+        self.write_env()
+        calls = self._patch_client()
+        code, out, err = self._run_cli(["commands", "sync"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls[0][2], [])
+        self.assertIn("synced 0", out)
+        self.assertIn("none", out)
 
     def test_commands_sync_client_id_flag_overrides(self):
         self.write_manifest()

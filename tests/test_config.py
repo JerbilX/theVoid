@@ -33,6 +33,26 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(manifest.mirror_visibility, "public")
         self.assertEqual(manifest.mirror_path, self.dir / "rp-mirror--my-server")
         self.assertEqual(manifest.guild_id, "123")
+        self.assertEqual(manifest.enabled_commands, ())
+
+    def test_enabled_commands_accepts_valid_allowlist_and_deduplicates(self):
+        path = self.write_manifest(
+            {"slug": "s", "enabled_commands": ["create", " invite ", "create"]}
+        )
+        manifest = load_manifest(path)
+        self.assertEqual(manifest.enabled_commands, ("create", "invite"))
+
+    def test_enabled_commands_accepts_empty_list(self):
+        path = self.write_manifest({"slug": "s", "enabled_commands": []})
+        manifest = load_manifest(path)
+        self.assertEqual(manifest.enabled_commands, ())
+
+    def test_enabled_commands_rejects_invalid_types_and_unknown_names(self):
+        for bad_value in ("create", 123, None, [123], ["unknown"], ["create", ""]):
+            with self.subTest(bad_value=bad_value):
+                path = self.write_manifest({"slug": "s", "enabled_commands": bad_value})
+                with self.assertRaisesRegex(ConfigError, "enabled_commands"):
+                    load_manifest(path)
 
     def test_explicit_visibility_locale_and_mirror_path(self):
         path = self.write_manifest(

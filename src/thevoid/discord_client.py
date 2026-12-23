@@ -255,8 +255,8 @@ class DiscordClient:
     ) -> list[dict[str, Any]]:
         application_id = _require_nonempty_str(application_id, "application_id")
         guild_id = _require_nonempty_str(guild_id, "guild_id")
-        if not isinstance(commands, list) or not commands:
-            raise ValueError("commands must be a non-empty list")
+        if not isinstance(commands, list):
+            raise ValueError("commands must be a list")
         if any(not isinstance(command, dict) for command in commands):
             raise ValueError("commands entries must be JSON objects")
         path = f"/applications/{application_id}/guilds/{guild_id}/commands"

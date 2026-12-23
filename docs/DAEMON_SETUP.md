@@ -33,9 +33,9 @@ chown 1000:1000 /path/to/config/<server-slug>.env
 
 Never pass `DISCORD_BOT_TOKEN` as a CLI flag, bake it into a Docker image, or place it in `.thevoid.json`.
 
-### Optional Manifest Setting for `/create`
+### Optional Manifest Settings for Slash Commands
 
-To place channels created by `/create` inside a specific Discord category, set `category_id` (or `rp_category_id`) in `.thevoid.json`:
+Slash Commands are **disabled by default (fail-closed)**. To enable `/create` and/or `/invite` for a specific guild, declare them explicitly in `enabled_commands` (defaults to `[]`). To place channels created by `/create` inside a specific Discord category, set `category_id` (or `rp_category_id`) in `.thevoid.json`:
 
 ```json
 {
@@ -44,15 +44,18 @@ To place channels created by `/create` inside a specific Discord category, set `
   "client_id": "<APPLICATION_ID>",
   "owner_id": "<OWNER_USER_ID>",
   "locale": "en",
-  "category_id": "<RP_CATEGORY_ID>"
+  "category_id": "<RP_CATEGORY_ID>",
+  "enabled_commands": ["create", "invite"]
 }
 ```
 
+When `enabled_commands` is omitted or `[]`, `theVoid commands sync` sends `[]` to clear previously registered guild commands, and the daemon rejects incoming `/create` or `/invite` interactions with an ephemeral response (`flags: 64`) without modifying channels or permissions. Allowed command names are `"create"` and `"invite"`; invalid types or unknown names fail loudly when loading `.thevoid.json` or syncing.
+
 ## Step 1: Register Slash Commands (Declarative Sync)
 
-`theVoid` registers `/create` and `/invite` **per guild** via bulk overwrite (`PUT /applications/{application_id}/guilds/{guild_id}/commands`) and localizes descriptions from `manifest.locale` (`en` or `es`).
+`theVoid` registers only the commands listed in `manifest.enabled_commands` (default `[]`, fail-closed) **per guild** via bulk overwrite (`PUT /applications/{application_id}/guilds/{guild_id}/commands`) and localizes descriptions from `manifest.locale` (`en` or `es`).
 
-Run this explicitly on initial deploy and whenever command schemas or `manifest.locale` change (the daemon does **not** rewrite commands on every Gateway `READY`):
+Run this explicitly on initial deploy and whenever `enabled_commands`, command schemas, or `manifest.locale` change (the daemon does **not** rewrite commands on every Gateway `READY`):
 
 ```bash
 theVoid commands sync
