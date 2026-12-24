@@ -74,14 +74,13 @@ def apply_visibility_overwrites(
                 residual = _overwrite_for(updated, role_id, 0)
                 if residual is None or not (int(residual["allow"]) & VIEW_CHANNEL):
                     continue
-                updated = [
-                    overwrite
-                    for overwrite in updated
-                    if not (
-                        str(overwrite["id"]) == role_id
-                        and int(overwrite["type"]) == 0
-                    )
-                ]
+                updated = upsert_overwrite(
+                    updated,
+                    role_id,
+                    0,
+                    allow_remove=VIEW_CHANNEL,
+                    remove_if_empty=True,
+                )
     else:
         updated = upsert_overwrite(
             updated,
