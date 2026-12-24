@@ -6,7 +6,7 @@ import re
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 MANIFEST_FILENAME = ".thevoid.json"
 DEFAULT_MIRROR_VISIBILITY = "public"
@@ -17,6 +17,7 @@ VALID_COMMANDS = ("create", "invite")
 SECRET_KEY_HINTS = ("token", "secret", "password")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SNOWFLAKE_RE = re.compile(r"^\d{1,20}$")
 
 
 class ConfigError(Exception):
@@ -35,6 +36,7 @@ class Manifest:
     mirror_path: Path
     name: str | None = None
     enabled_commands: tuple[str, ...] = ()
+    ranks: Mapping[str, str] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
@@ -129,6 +131,46 @@ def _parse_enabled_commands(raw: dict[str, Any], manifest_path: Path) -> tuple[s
     return tuple(dict.fromkeys(normalized))
 
 
+# Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
+def _parse_ranks(raw: dict[str, Any], manifest_path: Path) -> dict[str, str]:
+    if "ranks" not in raw:
+        return {}
+    value = raw["ranks"]
+    if not isinstance(value, dict):
+        raise ConfigError(
+            f"manifest {manifest_path} field 'ranks' must be an object mapping rank keys "
+            f"to Discord role IDs, got {type(value).__name__}"
+        )
+    ranks: dict[str, str] = {}
+    for key, entry in value.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ConfigError(
+                f"manifest {manifest_path} field 'ranks' keys must be non-empty strings, "
+                f"got {key!r}"
+            )
+        rank_key = key.strip()
+        if rank_key in ranks:
+            raise ConfigError(
+                f"manifest {manifest_path} field 'ranks' has duplicate rank key {rank_key!r}"
+            )
+        if entry is None:
+            ranks[rank_key] = ""
+            continue
+        if not isinstance(entry, str):
+            raise ConfigError(
+                f"manifest {manifest_path} field 'ranks[{rank_key!r}]' must be a Discord "
+                f"snowflake string or empty, got {type(entry).__name__}"
+            )
+        role_id = entry.strip()
+        if role_id and not _SNOWFLAKE_RE.match(role_id):
+            raise ConfigError(
+                f"manifest {manifest_path} field 'ranks[{rank_key!r}]' must be a Discord "
+                f"snowflake (digits) or empty during provisioning, got {entry!r}"
+            )
+        ranks[rank_key] = role_id
+    return ranks
+
+
 def load_manifest(path: str | Path) -> Manifest:
     manifest_path = Path(path)
     if not manifest_path.exists():
@@ -189,6 +231,7 @@ def load_manifest(path: str | Path) -> Manifest:
         raise ConfigError(f"manifest {manifest_path} field 'name' must be a string")
 
     enabled_commands = _parse_enabled_commands(raw, manifest_path)
+    ranks = _parse_ranks(raw, manifest_path)
 
     return Manifest(
         path=manifest_path,
@@ -201,6 +244,7 @@ def load_manifest(path: str | Path) -> Manifest:
         mirror_path=mirror_path,
         name=name_value,
         enabled_commands=enabled_commands,
+        ranks=ranks,
         raw=raw,
     )
 

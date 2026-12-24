@@ -364,6 +364,21 @@ class DiscordClient:
     def get_guild_roles(self, guild_id: str) -> list[dict[str, Any]]:
         return self.request("GET", f"/guilds/{guild_id}/roles")
 
+    def create_guild_role(self, guild_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        guild_id = _require_nonempty_str(guild_id, "guild_id")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("create_guild_role requires a non-empty payload")
+        return self.request("POST", f"/guilds/{guild_id}/roles", payload=payload)
+
+    def modify_guild_role(
+        self, guild_id: str, role_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        guild_id = _require_nonempty_str(guild_id, "guild_id")
+        role_id = _require_nonempty_str(role_id, "role_id")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("modify_guild_role requires a non-empty payload")
+        return self.request("PATCH", f"/guilds/{guild_id}/roles/{role_id}", payload=payload)
+
     def get_guild_channels(self, guild_id: str) -> list[dict[str, Any]]:
         return self.request("GET", f"/guilds/{guild_id}/channels")
 
