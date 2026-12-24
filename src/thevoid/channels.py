@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
@@ -1323,6 +1324,7 @@ def move_managed_channel(
     channel_id: str,
     category_id: str | None = None,
     position: int | None = None,
+    mark: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     if category_id is None and position is None:
@@ -1331,6 +1333,7 @@ def move_managed_channel(
         client,
         manifest,
         channel_id=channel_id,
+        mark=mark,
         category_id=category_id,
         position=position,
         dry_run=dry_run,
@@ -1497,7 +1500,18 @@ def _fetch_channel_messages(client: Any, channel_id: str) -> list[dict[str, Any]
     return sorted(collected.values(), key=_chronological_key)
 
 
-def _copy_marker(source_channel_id: str, message_id: str) -> str:
+def _copy_marker(
+    source_channel_id: str,
+    message_id: str,
+    *,
+    part_index: int | None = None,
+    part_total: int | None = None,
+) -> str:
+    if part_index is not None and part_total is not None and part_total > 1:
+        return (
+            f"[theVoid-copy {source_channel_id}:{message_id} "
+            f"part {part_index}/{part_total}]"
+        )
     return f"[theVoid-copy {source_channel_id}:{message_id}]"
 
 
@@ -1517,6 +1531,120 @@ def _author_label(message: dict[str, Any], message_id: str) -> str:
         return global_name
     author_id = str(author.get("id") or "").strip()
     return author_id or "unknown"
+
+
+def _embed_lines(embed: dict[str, Any], message_id: str) -> list[str]:
+    lines: list[str] = []
+    handled: set[str] = set()
+
+    def text_field(key: str) -> str:
+        if key not in embed:
+            return ""
+        handled.add(key)
+        value = embed.get(key)
+        if value is None:
+            return ""
+        if isinstance(value, (dict, list)):
+            raise ChannelError(
+                f"source message {message_id} embed field {key!r} must be scalar, "
+                f"got {value!r}"
+            )
+        return str(value).strip()
+
+    title = text_field("title")
+    description = text_field("description")
+    url = text_field("url")
+    embed_type = text_field("type")
+    timestamp = text_field("timestamp")
+    header = "[embed]"
+    if title:
+        header += f" {title}"
+    if embed_type:
+        header += f" ({embed_type})"
+    lines.append(header)
+    if url:
+        lines.append(f"[embed url] {url}")
+    if description:
+        lines.append(f"[embed description] {description}")
+    if timestamp:
+        lines.append(f"[embed timestamp] {timestamp}")
+
+    for key in ("author", "provider"):
+        if key not in embed:
+            continue
+        handled.add(key)
+        block = embed.get(key)
+        if block is None:
+            continue
+        if not isinstance(block, dict):
+            raise ChannelError(
+                f"source message {message_id} embed {key} must be an object, got {block!r}"
+            )
+        name = str(block.get("name") or "").strip()
+        block_url = str(block.get("url") or "").strip()
+        if name or block_url:
+            value = f"{name} ({block_url})" if name and block_url else (name or block_url)
+            lines.append(f"[embed {key}] {value}")
+
+    footer = embed.get("footer")
+    if "footer" in embed:
+        handled.add("footer")
+        if footer is not None:
+            if not isinstance(footer, dict):
+                raise ChannelError(
+                    f"source message {message_id} embed footer must be an object, "
+                    f"got {footer!r}"
+                )
+            footer_text = str(footer.get("text") or "").strip()
+            if footer_text:
+                lines.append(f"[embed footer] {footer_text}")
+
+    for key in ("image", "thumbnail", "video"):
+        if key not in embed:
+            continue
+        handled.add(key)
+        media = embed.get(key)
+        if media is None:
+            continue
+        if not isinstance(media, dict):
+            raise ChannelError(
+                f"source message {message_id} embed {key} must be an object, got {media!r}"
+            )
+        media_url = str(media.get("url") or "").strip()
+        if media_url:
+            lines.append(f"[embed {key}] {media_url}")
+
+    if "fields" in embed:
+        handled.add("fields")
+        fields = embed.get("fields")
+        if fields is not None:
+            if not isinstance(fields, list):
+                raise ChannelError(
+                    f"source message {message_id} embed fields must be a list, "
+                    f"got {fields!r}"
+                )
+            for index, field in enumerate(fields):
+                if not isinstance(field, dict):
+                    raise ChannelError(
+                        f"source message {message_id} embed field[{index}] must be an "
+                        f"object, got {field!r}"
+                    )
+                name = str(field.get("name") or "").strip()
+                value = str(field.get("value") or "").strip()
+                suffix = " (inline)" if field.get("inline") else ""
+                lines.append(f"[embed field{suffix}] {name}: {value}")
+
+    for key in sorted(set(embed) - handled):
+        value = embed[key]
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError) as exc:
+            raise ChannelError(
+                f"source message {message_id} embed field {key!r} could not be "
+                f"preserved: {exc}"
+            ) from exc
+        lines.append(f"[embed extra {key}] {encoded}")
+    return lines
 
 
 def _attachment_lines(message: dict[str, Any], message_id: str) -> list[str]:
@@ -1546,20 +1674,15 @@ def _attachment_lines(message: dict[str, Any], message_id: str) -> list[str]:
     for embed in embeds:
         if not isinstance(embed, dict):
             raise ChannelError(f"source message {message_id} has malformed embed {embed!r}")
-        url = str(embed.get("url") or "").strip()
-        if not url:
-            continue
-        title = str(embed.get("title") or "").strip()
-        lines.append(f"[embed] {title}: {url}" if title else f"[embed] {url}")
+        lines.extend(_embed_lines(embed, message_id))
     return lines
 
 
 def _format_copy_parts(
     message: dict[str, Any], source_channel_id: str, message_id: str
-) -> list[str]:
+) -> list[tuple[str, str]]:
     timestamp = str(message.get("timestamp") or "").strip() or "unknown timestamp"
     author = _author_label(message, message_id)
-    marker = _copy_marker(source_channel_id, message_id)
     content = message.get("content")
     if content is None:
         content = ""
@@ -1572,16 +1695,19 @@ def _format_copy_parts(
     if annotations:
         annotation_block = "\n".join(annotations)
         body = f"{body}\n{annotation_block}" if body else annotation_block
-    header = f"{marker} [{timestamp}] {author}:"
-    full = f"{header}\n{body}" if body else header
+    base_header = f"[{timestamp}] {author}:"
+    single_marker = _copy_marker(source_channel_id, message_id)
+    single_header = f"{single_marker} {base_header}"
+    full = f"{single_header}\n{body}" if body else single_header
     if len(full) <= MESSAGE_CONTENT_LIMIT:
-        return [full]
-    if len(header) + 24 >= MESSAGE_CONTENT_LIMIT:
+        return [(single_marker, full)]
+    max_part_header_len = len(single_header) + 48
+    if max_part_header_len >= MESSAGE_CONTENT_LIMIT:
         raise ChannelError(
             f"cannot copy message {message_id}: metadata header exceeds the "
             f"{MESSAGE_CONTENT_LIMIT}-character Discord limit"
         )
-    chunk_size = MESSAGE_CONTENT_LIMIT - len(header) - 24
+    chunk_size = MESSAGE_CONTENT_LIMIT - max_part_header_len
     chunks: list[str] = []
     remaining = body
     while len(remaining) > chunk_size:
@@ -1602,16 +1728,21 @@ def _format_copy_parts(
             f"{MESSAGE_CONTENT_LIMIT}-character Discord limit"
         )
     total = len(chunks)
-    parts: list[str] = []
+    parts: list[tuple[str, str]] = []
     for index, chunk in enumerate(chunks, start=1):
-        part_header = f"{header} (part {index}/{total})\n"
-        part = f"{part_header}{chunk}"
+        part_marker = _copy_marker(
+            source_channel_id,
+            message_id,
+            part_index=index,
+            part_total=total,
+        )
+        part = f"{part_marker} {base_header} (part {index}/{total})\n{chunk}"
         if len(part) > MESSAGE_CONTENT_LIMIT:
             raise ChannelError(
                 f"copy part {index}/{total} for message {message_id} exceeds the "
                 f"{MESSAGE_CONTENT_LIMIT}-character Discord limit"
             )
-        parts.append(part)
+        parts.append((part_marker, part))
     return parts
 
 
@@ -1637,13 +1768,23 @@ def copy_channel_messages(
         raise ChannelError(
             f"copy channels belong to different guilds: {guild_id} and {target_guild}"
         )
-    if _channel_type(source_channel, source_id) != CHANNEL_TYPES["text"]:
+    source_type = _channel_type(source_channel, source_id)
+    target_type = _channel_type(target_channel, target_id)
+    if source_type != CHANNEL_TYPES["text"]:
         raise ChannelError(
             f"copy source channel {source_id} must be a text channel (type 0)"
         )
-    if _channel_type(target_channel, target_id) != CHANNEL_TYPES["text"]:
+    if target_type != CHANNEL_TYPES["text"]:
         raise ChannelError(
             f"copy target channel {target_id} must be a text channel (type 0)"
+        )
+    source_mark = _detect_channel_mark(source_channel, source_type)
+    target_mark = _detect_channel_mark(target_channel, target_type)
+    if source_mark == "ooc" and target_mark == "ic":
+        raise ChannelError(
+            f"refusing to copy messages from [OOC] channel {source_id} to [IC] "
+            f"channel {target_id}: ADR-0002 forbids leaking [OOC] content into "
+            "[IC]/mirror channels; mark the target [OOC] first"
         )
 
     source_messages = _fetch_channel_messages(client, source_id)
@@ -1652,21 +1793,24 @@ def copy_channel_messages(
         str(message.get("content") or "") for message in existing_target
     )
 
-    planned: list[tuple[str, list[str]]] = []
+    planned: list[tuple[str, list[tuple[str, str]]]] = []
     skipped = 0
     for message in source_messages:
         message_id = str(message["id"]).strip()
-        marker = _copy_marker(source_id, message_id)
-        if marker in existing_blob:
+        parts = _format_copy_parts(message, source_id, message_id)
+        missing = [
+            (marker, part) for marker, part in parts if marker not in existing_blob
+        ]
+        if not missing:
             skipped += 1
             continue
-        planned.append((message_id, _format_copy_parts(message, source_id, message_id)))
+        planned.append((message_id, missing))
 
     copied = 0
     parts_created = 0
     if not dry_run:
         for message_id, parts in planned:
-            for part in parts:
+            for _, part in parts:
                 created = client.create_message(target_id, part)
                 if not isinstance(created, dict) or not created.get("id"):
                     raise ChannelError(

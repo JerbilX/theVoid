@@ -124,6 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--category", "--category-id", dest="category_id", default=None
     )
     channel_move.add_argument("--position", type=int, default=None)
+    channel_move.add_argument("--mark", "--kind", dest="mark", default=None)
     channel_move.add_argument("--dry-run", action="store_true")
     channel_move.add_argument("--json", action="store_true", dest="json_output")
 
@@ -368,6 +369,7 @@ def _handle_channel(args: argparse.Namespace) -> int:
             channel_id=args.channel_id,
             category_id=args.category_id,
             position=args.position,
+            mark=args.mark,
             dry_run=args.dry_run,
         )
         if args.json_output:
