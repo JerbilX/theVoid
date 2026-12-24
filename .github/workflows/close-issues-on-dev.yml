@@ -1,0 +1,65 @@
+name: Close Linked Issues on dev
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [dev]
+
+permissions:
+  issues: write
+
+jobs:
+  close-linked-issues:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close issues referenced in PR body
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const rawBody = context.payload.pull_request.body || '';
+            const sanitizedBody = rawBody
+              .replace(/(```|~~~)[\s\S]*?\1/g, '')
+              .replace(/`[^`\n]*`/g, '');
+            const regex = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)/gi;
+            const ids = new Set();
+            for (const match of sanitizedBody.matchAll(regex)) {
+              ids.add(Number(match[1]));
+            }
+            const failures = [];
+            for (const issue_number of ids) {
+              try {
+                const { data: issue } = await github.rest.issues.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                });
+                if (issue.pull_request) {
+                  core.info(`Skipping #${issue_number}: referenced item is a pull request.`);
+                  continue;
+                }
+                if (issue.state === 'open') {
+                  await github.rest.issues.update({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number,
+                    state: 'closed',
+                    state_reason: 'completed',
+                  });
+                }
+              } catch (error) {
+                const status = error?.status ?? 'unknown';
+                const message = error?.message || String(error);
+                if (error?.status === 404) {
+                  core.warning(`Issue #${issue_number} not found (404): ${message}`);
+                } else {
+                  failures.push({ issue_number, status, message });
+                }
+              }
+            }
+            if (failures.length > 0) {
+              const details = failures
+                .map((f) => `#${f.issue_number} (status=${f.status}): ${f.message}`)
+                .join('; ');
+              core.setFailed(`Failed to process linked issues: ${details}`);
+            }
