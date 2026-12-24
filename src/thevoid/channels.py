@@ -181,6 +181,7 @@ def create_managed_channel(
             manifest.locale,
             normalized_mark,
             notice=resolved_template["notice"] if resolved_template is not None else None,
+            bot_id=bot_id,
         )
     return created
 
@@ -223,7 +224,9 @@ def mark_managed_channel(
 
     updated = client.modify_channel(str(channel_id), payload)
     if channel_type == CHANNEL_TYPES["text"]:
-        _publish_pinned_notice(client, str(channel_id), manifest.locale, normalized_mark)
+        _publish_pinned_notice(
+            client, str(channel_id), manifest.locale, normalized_mark, bot_id=bot_id
+        )
     return updated
 
 

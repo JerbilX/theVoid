@@ -595,6 +595,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
                 FakeResponse(b""),  # defer callback
                 FakeResponse({"id": "700"}),  # GET /users/@me (bot id)
                 FakeResponse({"id": "801", "name": "moonlit-road"}),  # POST /guilds/100/channels
+                FakeResponse([]),  # GET /channels/801/pins
                 FakeResponse({"id": "901"}),  # POST /channels/801/messages (pinned notice)
                 FakeResponse(b""),  # PUT /channels/801/pins/901
                 FakeResponse({"content": "ok"}),  # PATCH @original
@@ -616,7 +617,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
             credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
             room_owners=owners,
         )
-        self.assertEqual(len(opener.requests), 6)
+        self.assertEqual(len(opener.requests), 7)
 
         defer_payload = json.loads(opener.requests[0].data.decode("utf-8"))
         self.assertEqual(
@@ -636,7 +637,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
         self.assertIsNone(_find_overwrite(create_payload["permission_overwrites"], "100", 0))
         self.assertNotIn("801", owners)
 
-        final_payload = json.loads(opener.requests[5].data.decode("utf-8"))
+        final_payload = json.loads(opener.requests[6].data.decode("utf-8"))
         self.assertIn("<#801>", final_payload["content"])
         self.assertIn("public", final_payload["content"])
 
@@ -646,6 +647,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
                 FakeResponse(b""),  # defer callback
                 FakeResponse({"id": "700"}),  # GET /users/@me
                 FakeResponse({"id": "802", "name": "secret-vault"}),  # POST channel
+                FakeResponse([]),  # GET /channels/802/pins
                 FakeResponse({"id": "902"}),  # POST pinned notice
                 FakeResponse(b""),  # PUT pin
                 FakeResponse({"content": "ok"}),  # PATCH @original
@@ -683,7 +685,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
         self.assertEqual(int(creator_ow["allow"]) & VIEW_CHANNEL, VIEW_CHANNEL)
         self.assertEqual(owners["802"], "444")
 
-        final_payload = json.loads(opener.requests[5].data.decode("utf-8"))
+        final_payload = json.loads(opener.requests[6].data.decode("utf-8"))
         self.assertIn("<#802>", final_payload["content"])
         self.assertIn("restringido", final_payload["content"])
 
@@ -963,6 +965,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
                 FakeResponse(b""),
                 FakeResponse({"id": "700"}),
                 FakeResponse({"id": "810", "name": "night-court"}),
+                FakeResponse([]),
                 FakeResponse({"id": "910"}),
                 FakeResponse(b""),
                 FakeResponse({"content": "created"}),
@@ -1057,7 +1060,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
         gateway, owners = asyncio.run(_run())
         self.assertEqual(list(gateway.handler_errors), [])
         self.assertEqual(owners["810"], "444")
-        self.assertEqual(len(opener.requests), 13)
+        self.assertEqual(len(opener.requests), 14)
 
 
 if __name__ == "__main__":
