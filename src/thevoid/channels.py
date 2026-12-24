@@ -1254,6 +1254,7 @@ def rename_managed_channel(
             f"channel {channel_id} has no detectable [IC]/[OOC] mark; "
             "pass --mark ic or --mark ooc"
         )
+    mark_changed = mark is not None and mark != current_mark
 
     payload: dict[str, Any] = {}
     if channel_type == CHANNEL_TYPES["text"]:
@@ -1296,6 +1297,7 @@ def rename_managed_channel(
             changed = True
 
     applied = False
+    pinned_notice_updated = False
     if changed and not dry_run:
         updated = client.modify_channel(str(channel_id), payload)
         if not isinstance(updated, dict):
@@ -1304,6 +1306,11 @@ def rename_managed_channel(
                 "expected an object"
             )
         applied = True
+        if channel_type == CHANNEL_TYPES["text"] and mark_changed:
+            _publish_pinned_notice(
+                client, str(channel_id), manifest.locale, effective_mark
+            )
+            pinned_notice_updated = True
     return {
         "channel_id": str(channel_id),
         "guild_id": guild_id,
@@ -1312,6 +1319,7 @@ def rename_managed_channel(
         "dry_run": bool(dry_run),
         "changed": changed,
         "applied": applied,
+        "pinned_notice_updated": pinned_notice_updated,
         "payload": payload,
         "overwrites": overwrites,
     }
