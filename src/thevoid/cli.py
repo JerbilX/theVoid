@@ -308,6 +308,14 @@ def build_parser() -> argparse.ArgumentParser:
         action_parser.set_defaults(restricted=True)
         if action == "apply":
             action_parser.add_argument("--dry-run", action="store_true")
+            action_parser.add_argument(
+                "--cleanup-residual-overwrites",
+                action="store_true",
+                help=(
+                    "remove residual VIEW_CHANNEL overwrites of declared manifest "
+                    "ranks not authorized on a restricted channel"
+                ),
+            )
         action_parser.add_argument("--json", action="store_true", dest="json_output")
 
     init_parser = subparsers.add_parser(
@@ -739,12 +747,14 @@ def _handle_visibility(args: argparse.Namespace) -> int:
                 channel_id=channel_id,
                 rank_keys=ranks,
                 restricted=args.restricted,
+                cleanup_residual_overwrites=args.cleanup_residual_overwrites,
                 dry_run=args.dry_run,
             )
             for channel_id in channels
         ]
         payload = {
             "restricted": bool(args.restricted),
+            "cleanup_residual_overwrites": bool(args.cleanup_residual_overwrites),
             "dry_run": bool(args.dry_run),
             "ranks": ranks,
             "channels": results,

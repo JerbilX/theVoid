@@ -172,6 +172,64 @@ class RankRoleTests(unittest.TestCase):
         with self.assertRaisesRegex(ChannelError, "reserved"):
             ensure_rank_roles(client, make_manifest({"Admin": ""}))
 
+    def test_ensure_rejects_bot_managed_role_mapping_without_patch(self):
+        client = FakeRoleClient(
+            roles=[
+                {
+                    "id": "888",
+                    "name": "theVoid",
+                    "permissions": str(VIEW_CHANNEL),
+                    "managed": True,
+                    "tags": {"bot_id": "bot1"},
+                }
+            ]
+        )
+        with self.assertRaisesRegex(ChannelError, "bot"):
+            ensure_rank_roles(client, make_manifest({"officer": "888"}))
+        self.assertEqual(client.modified_roles, [])
+
+    def test_ensure_rejects_duplicate_rank_role_id(self):
+        client = FakeRoleClient(
+            roles=[{"id": "501", "name": "officer", "permissions": "0"}]
+        )
+        with self.assertRaisesRegex(ChannelError, "distinct role per rank"):
+            ensure_rank_roles(
+                client, make_manifest({"officer": "501", "member": "501"})
+            )
+        self.assertEqual(client.modified_roles, [])
+
+    def test_list_rank_roles_reports_everyone_bot_and_duplicate_issues(self):
+        client = FakeRoleClient(
+            roles=[
+                {"id": "guild1", "name": "@everyone", "permissions": "0"},
+                {
+                    "id": "777",
+                    "name": "theVoid",
+                    "permissions": "0",
+                    "managed": True,
+                    "tags": {"bot_id": "bot1"},
+                },
+                {"id": "501", "name": "officer", "permissions": "0"},
+            ]
+        )
+        manifest = make_manifest(
+            {
+                "everyone": "guild1",
+                "bot": "777",
+                "officer": "501",
+                "member": "501",
+            }
+        )
+        entries = {entry["key"]: entry for entry in list_rank_roles(client, manifest)}
+        self.assertTrue(
+            any("@everyone" in issue for issue in entries["everyone"]["issues"])
+        )
+        self.assertTrue(any("bot" in issue for issue in entries["bot"]["issues"]))
+        for key in ("officer", "member"):
+            self.assertTrue(
+                any("duplicated" in issue for issue in entries[key]["issues"])
+            )
+
     def test_list_rank_roles_reports_mapping_status_without_granting(self):
         client = FakeRoleClient(
             roles=[
@@ -285,6 +343,76 @@ class VisibilityOverwriteTests(unittest.TestCase):
             ),
             [],
         )
+
+    def test_audit_detects_residual_unauthorized_rank_overwrite(self):
+        overwrites = apply_visibility_overwrites(
+            [{"id": "roleB", "type": 0, "allow": str(VIEW_CHANNEL), "deny": "0"}],
+            guild_id="guild1",
+            bot_user_id="bot1",
+            restricted=True,
+            rank_role_ids=["roleA"],
+            declared_rank_role_ids=["roleA", "roleB"],
+        )
+        issues = audit_visibility_overwrites(
+            overwrites,
+            guild_id="guild1",
+            bot_user_id="bot1",
+            restricted=True,
+            rank_role_ids=["roleA"],
+            declared_rank_role_ids=["roleA", "roleB"],
+        )
+        self.assertTrue(
+            any("roleB" in issue and "residual" in issue for issue in issues),
+            issues,
+        )
+
+    def test_channel_visibility_detects_and_explicitly_cleans_residual_rank(self):
+        client = FakeRoleClient(
+            channel={
+                "id": "chan1",
+                "guild_id": "guild1",
+                "type": 4,
+                "name": "[IC] private",
+                "permission_overwrites": [
+                    {"id": "502", "type": 0, "allow": str(VIEW_CHANNEL), "deny": "0"},
+                    {"id": "999", "type": 0, "allow": str(VIEW_CHANNEL), "deny": "0"},
+                ],
+            }
+        )
+        manifest = make_manifest({"initiate": "502", "officer": "501"})
+        before = audit_channel_visibility(
+            client, manifest, channel_id="chan1", rank_keys=["officer"]
+        )
+        self.assertFalse(before["ok"])
+        self.assertTrue(
+            any("502" in issue and "residual" in issue for issue in before["issues"]),
+            before["issues"],
+        )
+        safe = apply_channel_visibility(
+            client, manifest, channel_id="chan1", rank_keys=["officer"]
+        )
+        self.assertTrue(safe["changed"])
+        self.assertIsNotNone(overwrite_for(safe["overwrites"], "502", 0))
+        self.assertFalse(
+            audit_channel_visibility(
+                client, manifest, channel_id="chan1", rank_keys=["officer"]
+            )["ok"]
+        )
+        cleaned = apply_channel_visibility(
+            client,
+            manifest,
+            channel_id="chan1",
+            rank_keys=["officer"],
+            cleanup_residual_overwrites=True,
+        )
+        self.assertTrue(cleaned["changed"])
+        self.assertIsNone(overwrite_for(cleaned["overwrites"], "502", 0))
+        self.assertIsNotNone(overwrite_for(cleaned["overwrites"], "999", 0))
+        self.assertIsNotNone(overwrite_for(cleaned["overwrites"], "bot1", 1))
+        after = audit_channel_visibility(
+            client, manifest, channel_id="chan1", rank_keys=["officer"]
+        )
+        self.assertTrue(after["ok"], after["issues"])
 
     def test_channel_apply_and_audit_end_to_end(self):
         client = FakeRoleClient(
