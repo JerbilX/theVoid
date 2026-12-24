@@ -682,6 +682,60 @@ def _rank_role_names(roles: list[dict[str, Any]], key: str) -> list[dict[str, An
     ]
 
 
+def _role_tags_bot_id(role: Mapping[str, Any]) -> str | None:
+    tags = role.get("tags")
+    if isinstance(tags, Mapping):
+        bot_id = tags.get("bot_id")
+        if bot_id is not None and str(bot_id).strip():
+            return str(bot_id).strip()
+    return None
+
+
+def _bot_managed_role_ids(
+    client: Any,
+    guild_id: str,
+    roles: list[dict[str, Any]],
+    bot_user_id: str,
+) -> set[str]:
+    role_ids = {
+        str(role["id"])
+        for role in roles
+        if isinstance(role, dict)
+        and role.get("id")
+        and _role_tags_bot_id(role) == bot_user_id
+    }
+    if role_ids:
+        return role_ids
+    managed_role_ids = {
+        str(role["id"])
+        for role in roles
+        if isinstance(role, dict) and role.get("id") and role.get("managed")
+    }
+    if not managed_role_ids:
+        return set()
+    get_member = getattr(client, "get_guild_member", None)
+    if not callable(get_member):
+        return set()
+    member = get_member(guild_id, bot_user_id)
+    if not isinstance(member, dict):
+        return set()
+    member_role_ids = {
+        str(role_id).strip()
+        for role_id in (member.get("roles") or [])
+        if str(role_id).strip()
+    }
+    return managed_role_ids & member_role_ids
+
+
+def _declared_rank_role_ids(manifest: Manifest) -> list[str]:
+    role_ids: list[str] = []
+    for raw_role_id in manifest.ranks.values():
+        role_id = str(raw_role_id or "").strip()
+        if role_id and role_id not in role_ids:
+            role_ids.append(role_id)
+    return role_ids
+
+
 def list_rank_roles(client: Any, manifest: Manifest) -> list[dict[str, Any]]:
     guild_id = _require_manifest_guild_id(manifest)
     roles = client.get_guild_roles(guild_id)
@@ -689,6 +743,8 @@ def list_rank_roles(client: Any, manifest: Manifest) -> list[dict[str, Any]]:
         raise ChannelError(
             f"GET /guilds/{guild_id}/roles returned {type(roles).__name__}, expected a list"
         )
+    bot_id = _bot_user_id(client)
+    bot_role_ids = _bot_managed_role_ids(client, guild_id, roles, bot_id)
     roles_by_id = {
         str(role["id"]): role
         for role in roles
@@ -699,8 +755,9 @@ def list_rank_roles(client: Any, manifest: Manifest) -> list[dict[str, Any]]:
         key = _normalize_rank_key(raw_key)
         role: dict[str, Any] | None = None
         status = "unmapped"
-        if configured_id:
-            role = roles_by_id.get(str(configured_id))
+        configured_text = str(configured_id or "").strip()
+        if configured_text:
+            role = roles_by_id.get(configured_text)
             status = "mapped" if role is not None else "missing"
         else:
             matches = _rank_role_names(roles, key)
@@ -728,10 +785,20 @@ def list_rank_roles(client: Any, manifest: Manifest) -> list[dict[str, Any]]:
                 issues.append(
                     f"role {role_id} has permissions {outside} outside ADR-0001 Least-Privilege"
                 )
+        mapped_role_id = str(role["id"]) if role is not None else configured_text
+        if mapped_role_id == guild_id:
+            issues.append(
+                f"role {guild_id} is @everyone; IC rank roles must be dedicated roles"
+            )
+        if mapped_role_id and mapped_role_id in bot_role_ids:
+            issues.append(
+                f"role {mapped_role_id} is the bot's own managed role; IC rank roles "
+                "must remain separate from the bot role"
+            )
         entries.append(
             {
                 "key": key,
-                "configured_role_id": str(configured_id or ""),
+                "configured_role_id": configured_text,
                 "role_id": str(role["id"]) if role is not None else None,
                 "name": str(role.get("name", key)) if role is not None else key,
                 "permissions": permissions,
@@ -740,6 +807,21 @@ def list_rank_roles(client: Any, manifest: Manifest) -> list[dict[str, Any]]:
                 "issues": issues,
             }
         )
+    entries_by_role_id: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        role_id = entry["role_id"] or entry["configured_role_id"]
+        if role_id:
+            entries_by_role_id.setdefault(str(role_id), []).append(entry)
+    for role_id, duplicate_entries in entries_by_role_id.items():
+        if len(duplicate_entries) < 2:
+            continue
+        keys = ", ".join(entry["key"] for entry in duplicate_entries)
+        issue = (
+            f"role {role_id} is duplicated across ranks {keys}; "
+            "map a distinct role per rank"
+        )
+        for entry in duplicate_entries:
+            entry["issues"].append(issue)
     return entries
 
 
@@ -752,6 +834,8 @@ def ensure_rank_roles(
         raise ChannelError(
             f"GET /guilds/{guild_id}/roles returned {type(roles).__name__}, expected a list"
         )
+    bot_id = _bot_user_id(client)
+    bot_role_ids = _bot_managed_role_ids(client, guild_id, roles, bot_id)
     roles_by_id = {
         str(role["id"]): role
         for role in roles
@@ -814,6 +898,11 @@ def ensure_rank_roles(
                     raise ChannelError(
                         f"rank {key!r} creation returned @everyone role {guild_id}"
                     )
+                if role_id in bot_role_ids:
+                    raise ChannelError(
+                        f"rank {key!r} creation returned the bot's own managed role "
+                        f"{role_id}; IC rank roles must remain separate from the bot role"
+                    )
                 if role_id in assigned_keys:
                     raise ChannelError(
                         f"ranks {assigned_keys[role_id]!r} and {key!r} both resolve to role "
@@ -836,6 +925,12 @@ def ensure_rank_roles(
         if role_id == guild_id:
             raise ChannelError(
                 f"rank {key!r} maps to @everyone role {guild_id}; assign a dedicated IC rank role"
+            )
+        if role_id in bot_role_ids:
+            raise ChannelError(
+                f"rank {key!r} maps to role {str(role.get('name', key))!r} ({role_id}), "
+                "which is the bot's own managed role; IC rank roles must remain separate "
+                "from the bot role"
             )
         if role_id in assigned_keys:
             raise ChannelError(
@@ -937,6 +1032,8 @@ def apply_visibility_overwrites(
     bot_user_id: str,
     restricted: bool = True,
     rank_role_ids: Iterable[str] = (),
+    declared_rank_role_ids: Iterable[str] = (),
+    cleanup_residual_overwrites: bool = False,
 ) -> list[dict[str, Any]]:
     # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
     if not guild_id or not str(guild_id).strip():
@@ -956,6 +1053,11 @@ def apply_visibility_overwrites(
             raise ChannelError("bot user id cannot be used as a rank role")
         if role_id not in unique_roles:
             unique_roles.append(role_id)
+    declared_roles: list[str] = []
+    for raw_role_id in declared_rank_role_ids:
+        role_id = str(raw_role_id).strip()
+        if role_id and role_id not in declared_roles:
+            declared_roles.append(role_id)
 
     updated = normalize_overwrites(overwrites)
     if restricted:
@@ -974,6 +1076,21 @@ def apply_visibility_overwrites(
                 allow_add=VIEW_CHANNEL,
                 deny_remove=VIEW_CHANNEL,
             )
+        if cleanup_residual_overwrites:
+            for role_id in declared_roles:
+                if role_id in unique_roles or role_id in (guild_text, bot_text):
+                    continue
+                residual = _overwrite_for(updated, role_id, 0)
+                if residual is None or not (int(residual["allow"]) & VIEW_CHANNEL):
+                    continue
+                updated = [
+                    overwrite
+                    for overwrite in updated
+                    if not (
+                        str(overwrite["id"]) == role_id
+                        and int(overwrite["type"]) == 0
+                    )
+                ]
     else:
         updated = upsert_overwrite(
             updated,
@@ -1001,6 +1118,7 @@ def audit_visibility_overwrites(
     bot_user_id: str,
     restricted: bool = True,
     rank_role_ids: Iterable[str] = (),
+    declared_rank_role_ids: Iterable[str] = (),
 ) -> list[str]:
     # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
     normalized = normalize_overwrites(overwrites)
@@ -1018,7 +1136,8 @@ def audit_visibility_overwrites(
                 issues.append("@everyone is missing the explicit VIEW_CHANNEL deny (-VIEW)")
             if allow & VIEW_CHANNEL:
                 issues.append("@everyone has a conflicting VIEW_CHANNEL allow")
-        for role_id in dict.fromkeys(str(rid) for rid in rank_role_ids):
+        authorized_roles = list(dict.fromkeys(str(rid) for rid in rank_role_ids))
+        for role_id in authorized_roles:
             role_overwrite = _overwrite_for(normalized, role_id, 0)
             if role_overwrite is None:
                 issues.append(f"rank role {role_id} is missing an explicit VIEW_CHANNEL allow")
@@ -1029,6 +1148,18 @@ def audit_visibility_overwrites(
                 issues.append(f"rank role {role_id} is missing an explicit VIEW_CHANNEL allow")
             if deny & VIEW_CHANNEL:
                 issues.append(f"rank role {role_id} has a conflicting VIEW_CHANNEL deny")
+        authorized_set = set(authorized_roles)
+        for role_id in dict.fromkeys(str(rid) for rid in declared_rank_role_ids):
+            if not role_id or role_id in authorized_set:
+                continue
+            if role_id in (guild_text, bot_text):
+                continue
+            role_overwrite = _overwrite_for(normalized, role_id, 0)
+            if role_overwrite is not None and int(role_overwrite["allow"]) & VIEW_CHANNEL:
+                issues.append(
+                    f"rank role {role_id} has a residual VIEW_CHANNEL allow that is not "
+                    "authorized on this restricted channel"
+                )
     elif everyone is not None and int(everyone["deny"]) & VIEW_CHANNEL:
         issues.append("@everyone has a VIEW_CHANNEL deny on a non-restricted area")
 
@@ -1073,10 +1204,12 @@ def apply_channel_visibility(
     channel_id: str,
     rank_keys: Iterable[str] = (),
     restricted: bool = True,
+    cleanup_residual_overwrites: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
     keys, rank_role_ids = _resolve_rank_role_ids(manifest, rank_keys)
+    declared_rank_role_ids = _declared_rank_role_ids(manifest)
     channel, guild_id = _require_channel_for_manifest(client, manifest, channel_id)
     bot_id = _bot_user_id(client)
     current_overwrites = channel.get("permission_overwrites") or []
@@ -1086,6 +1219,8 @@ def apply_channel_visibility(
         bot_user_id=bot_id,
         restricted=restricted,
         rank_role_ids=rank_role_ids,
+        declared_rank_role_ids=declared_rank_role_ids,
+        cleanup_residual_overwrites=cleanup_residual_overwrites,
     )
     changed = _canonical_overwrites(current_overwrites) != _canonical_overwrites(updated)
     applied = False
@@ -1106,6 +1241,7 @@ def apply_channel_visibility(
         "restricted": bool(restricted),
         "rank_keys": keys,
         "rank_role_ids": rank_role_ids,
+        "cleanup_residual_overwrites": bool(cleanup_residual_overwrites),
         "dry_run": bool(dry_run),
         "changed": changed,
         "applied": applied,
@@ -1123,6 +1259,7 @@ def audit_channel_visibility(
 ) -> dict[str, Any]:
     # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
     keys, rank_role_ids = _resolve_rank_role_ids(manifest, rank_keys)
+    declared_rank_role_ids = _declared_rank_role_ids(manifest)
     channel, guild_id = _require_channel_for_manifest(client, manifest, channel_id)
     bot_id = _bot_user_id(client)
     issues = audit_visibility_overwrites(
@@ -1131,6 +1268,7 @@ def audit_channel_visibility(
         bot_user_id=bot_id,
         restricted=restricted,
         rank_role_ids=rank_role_ids,
+        declared_rank_role_ids=declared_rank_role_ids,
     )
     return {
         "channel_id": str(channel_id),
