@@ -450,9 +450,34 @@ def run_doctor(
     _check_application(report, application)
 
     try:
+        current_user = client.get_current_user()
+    except DiscordAPIError as exc:
+        report.add(
+            "bot_user",
+            False,
+            f"GET /users/@me failed: {exc}",
+            REMEDIATION_APP_BASICS,
+        )
+        return report
+    raw_id = current_user.get("id") if isinstance(current_user, dict) else None
+    bot_user_id = (
+        str(raw_id).strip()
+        if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool)
+        else ""
+    )
+    if not bot_user_id:
+        detail = (
+            "GET /users/@me returned a non-object response"
+            if not isinstance(current_user, dict)
+            else f"GET /users/@me returned a missing or invalid 'id': {raw_id!r}"
+        )
+        report.add("bot_user", False, detail, REMEDIATION_APP_BASICS)
+        return report
+
+    try:
         guild = client.get_guild(guild_id)
         roles = client.get_guild_roles(guild_id)
-        member = client.get_current_member(guild_id)
+        member = client.get_guild_member(guild_id, bot_user_id)
     except DiscordAPIError as exc:
         report.add(
             "guild_access",
