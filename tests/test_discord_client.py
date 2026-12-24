@@ -164,6 +164,25 @@ class DiscordClientTests(unittest.TestCase):
         self.assertNotIn("/members/@me", sent.full_url)
         self.assertFalse(hasattr(client, "get_current_member"))
 
+    def test_unpin_message_uses_pins_delete_endpoint(self):
+        opener = FakeUrlopen([FakeResponse(b"")])
+        client = DiscordClient("tok", urlopen=opener)
+        client.unpin_message("chan1", "msg2")
+        sent = opener.requests[0]
+        self.assertEqual(sent.get_method(), "DELETE")
+        self.assertEqual(
+            sent.full_url, "https://discord.com/api/v10/channels/chan1/pins/msg2"
+        )
+
+    def test_unpin_message_rejects_empty_ids(self):
+        opener = FakeUrlopen([])
+        client = DiscordClient("tok", urlopen=opener)
+        with self.assertRaisesRegex(ValueError, "channel_id"):
+            client.unpin_message("", "msg2")
+        with self.assertRaisesRegex(ValueError, "message_id"):
+            client.unpin_message("chan1", "  ")
+        self.assertEqual(opener.requests, [])
+
 
 if __name__ == "__main__":
     unittest.main()

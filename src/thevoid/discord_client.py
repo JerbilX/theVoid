@@ -474,9 +474,17 @@ class DiscordClient:
         )
 
     def pin_message(self, channel_id: str, message_id: str) -> None:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        message_id = _require_nonempty_str(message_id, "message_id")
         return self.request("PUT", f"/channels/{channel_id}/pins/{message_id}")
 
+    def unpin_message(self, channel_id: str, message_id: str) -> None:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        message_id = _require_nonempty_str(message_id, "message_id")
+        return self.request("DELETE", f"/channels/{channel_id}/pins/{message_id}")
+
     def get_pinned_messages(self, channel_id: str) -> list[dict[str, Any]]:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
         return self.request("GET", f"/channels/{channel_id}/pins")
 
     def get_messages(

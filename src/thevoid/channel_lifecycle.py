@@ -144,7 +144,11 @@ def rename_managed_channel(
         applied = True
         if channel_type == CHANNEL_TYPES["text"] and mark_changed:
             _publish_pinned_notice(
-                client, str(channel_id), manifest.locale, effective_mark
+                client,
+                str(channel_id),
+                manifest.locale,
+                effective_mark,
+                bot_id=bot_id,
             )
             pinned_notice_updated = True
     return {

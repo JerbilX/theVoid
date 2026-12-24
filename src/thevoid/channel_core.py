@@ -360,6 +360,42 @@ def _channel_id_from_response(channel: dict[str, Any]) -> str:
     return str(channel["id"])
 
 
+def _is_taxonomy_notice(content: Any) -> bool:
+    if not isinstance(content, str):
+        return False
+    return any(
+        content.startswith(notice)
+        for locale_notices in PINNED_NOTICES.values()
+        for notice in locale_notices.values()
+    )
+
+
+def _unpin_previous_notices(client: Any, channel_id: str, bot_id: str) -> None:
+    pinned = client.get_pinned_messages(channel_id)
+    if not isinstance(pinned, list):
+        raise ChannelError(
+            f"GET /channels/{channel_id}/pins returned {type(pinned).__name__}, "
+            "expected a list"
+        )
+    for message in pinned:
+        if not isinstance(message, dict):
+            raise ChannelError(
+                f"GET /channels/{channel_id}/pins returned a non-object entry {message!r}"
+            )
+        message_id = str(message.get("id") or "").strip()
+        if not message_id:
+            raise ChannelError(
+                f"GET /channels/{channel_id}/pins returned a message without id"
+            )
+        author = message.get("author")
+        if (
+            isinstance(author, dict)
+            and str(author.get("id") or "") == bot_id
+            and _is_taxonomy_notice(message.get("content"))
+        ):
+            client.unpin_message(channel_id, message_id)
+
+
 def _publish_pinned_notice(
     client: Any,
     channel_id: str,
@@ -367,8 +403,11 @@ def _publish_pinned_notice(
     mark: str,
     *,
     notice: str | None = None,
+    bot_id: str | None = None,
 ) -> None:
     text = notice if notice is not None else notice_text(locale, mark)
+    resolved_bot_id = bot_id if bot_id is not None else _bot_user_id(client)
+    _unpin_previous_notices(client, channel_id, resolved_bot_id)
     message = client.create_message(channel_id, text)
     if not isinstance(message, dict) or not message.get("id"):
         raise ChannelError(

@@ -63,6 +63,9 @@ class FakeChannelClient:
         self.created = []
         self.messages = []
         self.pinned = []
+        self.unpinned = []
+        self.pinned_messages = {}
+        self.messages_by_id = {}
         self.modified = []
         self.channel = {
             "id": "chan1",
@@ -88,10 +91,39 @@ class FakeChannelClient:
 
     def create_message(self, channel_id, content):
         self.messages.append((channel_id, content))
-        return {"id": f"msg{len(self.messages)}"}
+        message_id = f"msg{len(self.messages)}"
+        self.messages_by_id[message_id] = {
+            "id": message_id,
+            "channel_id": channel_id,
+            "content": content,
+            "author": {"id": "bot1", "username": "theVoidBot"},
+        }
+        return {"id": message_id}
 
     def pin_message(self, channel_id, message_id):
         self.pinned.append((channel_id, message_id))
+        message = self.messages_by_id.get(message_id)
+        if message is None:
+            message = {
+                "id": message_id,
+                "channel_id": channel_id,
+                "content": "",
+                "author": {"id": "bot1", "username": "theVoidBot"},
+            }
+        pinned = self.pinned_messages.setdefault(channel_id, [])
+        if all(str(item.get("id")) != str(message_id) for item in pinned):
+            pinned.append(dict(message))
+
+    def unpin_message(self, channel_id, message_id):
+        self.unpinned.append((channel_id, message_id))
+        self.pinned_messages[channel_id] = [
+            item
+            for item in self.pinned_messages.get(channel_id, [])
+            if str(item.get("id")) != str(message_id)
+        ]
+
+    def get_pinned_messages(self, channel_id):
+        return [dict(item) for item in self.pinned_messages.get(channel_id, [])]
 
     def get_channel(self, channel_id):
         return dict(self.channel)
@@ -546,16 +578,16 @@ class FakeLifecycleClient(FakeChannelClient):
         self.messages.append((channel_id, content))
         message_id = str(self._next_message_id)
         self._next_message_id += 1
-        self.message_history.setdefault(channel_id, []).append(
-            {
-                "id": message_id,
-                "channel_id": channel_id,
-                "timestamp": "2024-01-01T00:00:00+00:00",
-                "content": content,
-                "author": {"id": "bot1", "username": "theVoidBot"},
-                "attachments": [],
-            }
-        )
+        message = {
+            "id": message_id,
+            "channel_id": channel_id,
+            "timestamp": "2024-01-01T00:00:00+00:00",
+            "content": content,
+            "author": {"id": "bot1", "username": "theVoidBot"},
+            "attachments": [],
+        }
+        self.message_history.setdefault(channel_id, []).append(message)
+        self.messages_by_id[message_id] = dict(message)
         return {"id": message_id}
 
     def get_messages(self, channel_id, *, after=None):
@@ -639,6 +671,61 @@ class ChannelRenameMoveTests(unittest.TestCase):
                 self.assertIn(expected_notice, client.messages[0][1])
                 self.assertEqual(client.pinned, [("chan1", "10000")])
 
+    def test_rename_mark_toggle_unpins_only_previous_bot_taxonomy_notice(self):
+        client = FakeLifecycleClient()
+        client.channels["chan1"]["topic"] = "[IC] old topic"
+        previous_notice = {
+            "id": "notice-ic",
+            "channel_id": "chan1",
+            "content": notice_text("es", "ic") + " Guide suffix",
+            "author": {"id": "bot1", "username": "theVoidBot"},
+        }
+        human_lookalike = {
+            "id": "human-pin",
+            "channel_id": "chan1",
+            "content": notice_text("es", "ooc"),
+            "author": {"id": "user1", "username": "alice"},
+        }
+        bot_other_purpose = {
+            "id": "bot-other",
+            "channel_id": "chan1",
+            "content": "Server rules and announcements",
+            "author": {"id": "bot1", "username": "theVoidBot"},
+        }
+        client.pinned_messages["chan1"] = [
+            dict(previous_notice),
+            dict(human_lookalike),
+            dict(bot_other_purpose),
+        ]
+
+        first = rename_managed_channel(
+            client,
+            make_manifest(locale="es"),
+            channel_id="chan1",
+            mark="ooc",
+        )
+        self.assertTrue(first["pinned_notice_updated"])
+        self.assertEqual(client.unpinned, [("chan1", "notice-ic")])
+        pinned_ids = [str(m["id"]) for m in client.get_pinned_messages("chan1")]
+        self.assertEqual(set(pinned_ids), {"human-pin", "bot-other", "10000"})
+
+        second = rename_managed_channel(
+            client,
+            make_manifest(locale="es"),
+            channel_id="chan1",
+            mark="ic",
+        )
+        self.assertTrue(second["pinned_notice_updated"])
+        self.assertEqual(
+            client.unpinned, [("chan1", "notice-ic"), ("chan1", "10000")]
+        )
+        pinned = client.get_pinned_messages("chan1")
+        pinned_ids = [str(m["id"]) for m in pinned]
+        self.assertEqual(set(pinned_ids), {"human-pin", "bot-other", "10001"})
+        new_notice = next(m for m in pinned if str(m["id"]) == "10001")
+        self.assertTrue(new_notice["content"].startswith(notice_text("es", "ic")))
+        self.assertEqual(new_notice["author"]["id"], "bot1")
+
     def test_rename_without_mark_change_does_not_publish_pinned_notice(self):
         client = FakeLifecycleClient()
         client.channels["chan1"]["topic"] = "[IC] old topic"
@@ -665,6 +752,14 @@ class ChannelRenameMoveTests(unittest.TestCase):
     def test_rename_dry_run_mark_change_does_not_publish_or_pin(self):
         client = FakeLifecycleClient()
         client.channels["chan1"]["topic"] = "[IC] old topic"
+        client.pinned_messages["chan1"] = [
+            {
+                "id": "notice-ic",
+                "channel_id": "chan1",
+                "content": notice_text("en", "ic"),
+                "author": {"id": "bot1", "username": "theVoidBot"},
+            }
+        ]
         result = rename_managed_channel(
             client,
             make_manifest(locale="es"),
@@ -679,6 +774,7 @@ class ChannelRenameMoveTests(unittest.TestCase):
         self.assertEqual(client.modified, [])
         self.assertEqual(client.messages, [])
         self.assertEqual(client.pinned, [])
+        self.assertEqual(client.unpinned, [])
 
     def test_rename_category_preserves_ic_mark_and_bot_overwrite(self):
         client = FakeLifecycleClient(
