@@ -82,6 +82,49 @@ from thevoid.visibility import (
 # Ref: docs/adr/0002-binary-ic-ooc-taxonomy-and-mirror.md
 # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
 
+# Public facade: declare re-exports so linters/refactors keep them.
+__all__ = [
+    "CHANNEL_TYPES",
+    "CREATE_PRIVATE_THREADS",
+    "CREATE_PUBLIC_THREADS",
+    "IC_TEMPLATE_KEYS",
+    "IC_TEMPLATES",
+    "MARK_TAGS",
+    "MESSAGE_CONTENT_LIMIT",
+    "MESSAGES_PAGE_LIMIT",
+    "PINNED_NOTICES",
+    "READ_ONLY_DENY",
+    "TAG_IC",
+    "TAG_OOC",
+    "ChannelError",
+    "apply_channel_visibility",
+    "apply_mark_to_topic",
+    "apply_visibility_overwrites",
+    "audit_channel_visibility",
+    "audit_visibility_overwrites",
+    "copy_channel_messages",
+    "create_managed_channel",
+    "delete_managed_channel",
+    "ensure_bot_overwrite",
+    "ensure_rank_roles",
+    "grant_access",
+    "list_ic_templates",
+    "list_rank_roles",
+    "mark_managed_channel",
+    "mark_tag",
+    "move_managed_channel",
+    "normalize_mark",
+    "normalize_overwrites",
+    "notice_text",
+    "parse_topic_mark",
+    "rename_managed_channel",
+    "resolve_ic_template",
+    "revoke_access",
+    "set_channel_read_only",
+    "upsert_overwrite",
+]
+
+
 def create_managed_channel(
     client: Any,
     manifest: Manifest,

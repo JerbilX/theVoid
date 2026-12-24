@@ -1,6 +1,7 @@
 import unittest
 
 from thevoid.commands import get_bot_profile, sync_bot_profile
+from thevoid.config import ConfigError
 
 
 class FakeProfileClient:
@@ -63,7 +64,7 @@ class BotProfileTests(unittest.TestCase):
     def test_get_bot_profile_rejects_invalid_user_response(self):
         client = FakeProfileClient()
         client.user = ["not", "an", "object"]
-        with self.assertRaisesRegex(Exception, "GET /users/@me.*expected a JSON object") as ctx:
+        with self.assertRaisesRegex(ConfigError, "GET /users/@me.*expected a JSON object") as ctx:
             get_bot_profile(client, "guild1")
         self.assertIn("list", str(ctx.exception))
         self.assertEqual([call[0] for call in client.calls], ["GET /users/@me"])
@@ -75,7 +76,7 @@ class BotProfileTests(unittest.TestCase):
                 client = FakeProfileClient()
                 client.user = bad_user
                 with self.assertRaisesRegex(
-                    Exception, "GET /users/@me.*missing or invalid 'id'"
+                    ConfigError, "GET /users/@me.*missing or invalid 'id'"
                 ) as ctx:
                     get_bot_profile(client, "guild1")
                 self.assertIn("guild1", str(ctx.exception))
@@ -87,7 +88,7 @@ class BotProfileTests(unittest.TestCase):
             with self.subTest(field=field):
                 client = FakeProfileClient()
                 setattr(client, field, value)
-                with self.assertRaisesRegex(Exception, "unexpected response shapes"):
+                with self.assertRaisesRegex(ConfigError, "unexpected response shapes"):
                     get_bot_profile(client, "guild1")
                 self.assertFalse(any("/members/@me" in call[0] for call in client.calls))
 
@@ -117,7 +118,7 @@ class BotProfileTests(unittest.TestCase):
 
     def test_sync_requires_at_least_one_target(self):
         client = FakeProfileClient()
-        with self.assertRaisesRegex(Exception, "requires at least one target"):
+        with self.assertRaisesRegex(ConfigError, "requires at least one target"):
             sync_bot_profile(client, "guild1")
 
 
