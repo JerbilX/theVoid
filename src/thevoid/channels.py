@@ -8,6 +8,8 @@ from thevoid.permissions import (
     ADMINISTRATOR,
     BOT_OVERWRITE_ALLOW,
     LEAST_PRIVILEGE,
+    SEND_MESSAGES,
+    SEND_MESSAGES_IN_THREADS,
     VIEW_CHANNEL,
 )
 
@@ -19,6 +21,16 @@ TAG_IC = "[IC]"
 TAG_OOC = "[OOC]"
 MARK_TAGS = {"ic": TAG_IC, "ooc": TAG_OOC}
 CHANNEL_TYPES = {"text": 0, "voice": 2, "category": 4}
+CREATE_PUBLIC_THREADS = 1 << 35
+CREATE_PRIVATE_THREADS = 1 << 36
+READ_ONLY_DENY = (
+    SEND_MESSAGES
+    | SEND_MESSAGES_IN_THREADS
+    | CREATE_PUBLIC_THREADS
+    | CREATE_PRIVATE_THREADS
+)
+MESSAGE_CONTENT_LIMIT = 2000
+MESSAGES_PAGE_LIMIT = 100
 
 PINNED_NOTICES = {
     "en": {
@@ -1128,4 +1140,642 @@ def audit_channel_visibility(
         "rank_role_ids": rank_role_ids,
         "ok": not issues,
         "issues": issues,
+    }
+
+
+def _channel_type(channel: dict[str, Any], channel_id: str) -> int:
+    raw_type = channel.get("type", 0)
+    if isinstance(raw_type, bool):
+        raise ChannelError(f"channel {channel_id} has invalid type {raw_type!r}")
+    try:
+        return int(raw_type)
+    except (TypeError, ValueError) as exc:
+        raise ChannelError(
+            f"channel {channel_id} has invalid type {raw_type!r}"
+        ) from exc
+
+
+def _detect_channel_mark(channel: dict[str, Any], channel_type: int) -> str | None:
+    if channel_type == CHANNEL_TYPES["text"]:
+        return parse_topic_mark(channel.get("topic"))
+    if channel_type in (CHANNEL_TYPES["category"], CHANNEL_TYPES["voice"]):
+        name = str(channel.get("name") or "")
+        for mark, tag in MARK_TAGS.items():
+            if name == tag or name.startswith(tag + " "):
+                return mark
+    return None
+
+
+def _require_category_parent(
+    client: Any, guild_id: str, channel_id: str, category_id: str
+) -> str:
+    parent_id = str(category_id).strip()
+    if not parent_id:
+        raise ChannelError("category_id must be a non-empty string")
+    if parent_id == str(channel_id):
+        raise ChannelError(f"channel {channel_id} cannot be moved into itself")
+    parent = client.get_channel(parent_id)
+    if not isinstance(parent, dict):
+        raise ChannelError(f"category {parent_id} response is not an object")
+    if str(parent.get("guild_id") or "") != guild_id:
+        raise ChannelError(f"category {parent_id} does not belong to guild {guild_id}")
+    if _channel_type(parent, parent_id) != CHANNEL_TYPES["category"]:
+        raise ChannelError(
+            f"channel {parent_id} is not a category (type 4); cannot use it as parent"
+        )
+    return parent_id
+
+
+def rename_managed_channel(
+    client: Any,
+    manifest: Manifest,
+    *,
+    channel_id: str,
+    name: str | None = None,
+    mark: str | None = None,
+    topic: str | None = None,
+    category_id: str | None = None,
+    position: int | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    # Ref: docs/adr/0002-binary-ic-ooc-taxonomy-and-mirror.md
+    # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        raise ChannelError("channel name must be a non-empty string")
+    if topic is not None and not isinstance(topic, str):
+        raise ChannelError("channel topic must be a string")
+    if mark is not None:
+        mark = normalize_mark(mark)
+    if category_id is not None and (
+        not isinstance(category_id, str) or not category_id.strip()
+    ):
+        raise ChannelError("category_id must be a non-empty string")
+    normalized_position: int | None = None
+    if position is not None:
+        if isinstance(position, bool):
+            raise ChannelError("position must be a non-negative integer")
+        try:
+            normalized_position = int(position)
+        except (TypeError, ValueError) as exc:
+            raise ChannelError(
+                f"position must be a non-negative integer, got {position!r}"
+            ) from exc
+        if normalized_position < 0:
+            raise ChannelError(
+                f"position must be a non-negative integer, got {position!r}"
+            )
+    if (
+        name is None
+        and mark is None
+        and topic is None
+        and category_id is None
+        and normalized_position is None
+    ):
+        raise ChannelError(
+            "rename requires at least one of name, mark, topic, category_id or position"
+        )
+
+    channel, guild_id = _require_channel_for_manifest(client, manifest, channel_id)
+    channel_type = _channel_type(channel, channel_id)
+    if channel_type not in (
+        CHANNEL_TYPES["text"],
+        CHANNEL_TYPES["voice"],
+        CHANNEL_TYPES["category"],
+    ):
+        raise ChannelError(
+            f"unsupported channel type {channel_type} for channel {channel_id}; "
+            "supported types are text (0), voice (2) and category (4)"
+        )
+    current_mark = _detect_channel_mark(channel, channel_type)
+    effective_mark = mark if mark is not None else current_mark
+    if effective_mark is None:
+        raise ChannelError(
+            f"channel {channel_id} has no detectable [IC]/[OOC] mark; "
+            "pass --mark ic or --mark ooc"
+        )
+
+    payload: dict[str, Any] = {}
+    if channel_type == CHANNEL_TYPES["text"]:
+        if topic is not None:
+            payload["topic"] = apply_mark_to_topic(effective_mark, topic)
+        elif mark is not None:
+            payload["topic"] = apply_mark_to_topic(effective_mark, channel.get("topic"))
+        if name is not None:
+            payload["name"] = name.strip()
+    else:
+        if topic is not None:
+            raise ChannelError("topic is only supported for text channels")
+        base_name = name if name is not None else str(channel.get("name") or "")
+        payload["name"] = _tagged_name(base_name, effective_mark)
+
+    if category_id is not None:
+        if channel_type == CHANNEL_TYPES["category"]:
+            raise ChannelError("a category cannot have a parent category")
+        payload["parent_id"] = _require_category_parent(
+            client, guild_id, channel_id, category_id
+        )
+    if normalized_position is not None:
+        payload["position"] = normalized_position
+
+    bot_id = _bot_user_id(client)
+    current_overwrites = normalize_overwrites(channel.get("permission_overwrites") or [])
+    overwrites = ensure_bot_overwrite(current_overwrites, bot_id)
+    payload["permission_overwrites"] = overwrites
+
+    changed = _canonical_overwrites(current_overwrites) != _canonical_overwrites(overwrites)
+    for key in ("name", "topic", "parent_id"):
+        if key not in payload:
+            continue
+        current_value = str(channel.get(key) or "")
+        if current_value != str(payload[key]):
+            changed = True
+    if "position" in payload:
+        current_position = channel.get("position")
+        if current_position is None or int(current_position) != payload["position"]:
+            changed = True
+
+    applied = False
+    if changed and not dry_run:
+        updated = client.modify_channel(str(channel_id), payload)
+        if not isinstance(updated, dict):
+            raise ChannelError(
+                f"PATCH /channels/{channel_id} returned {type(updated).__name__}, "
+                "expected an object"
+            )
+        applied = True
+    return {
+        "channel_id": str(channel_id),
+        "guild_id": guild_id,
+        "name": payload.get("name", channel.get("name")),
+        "mark": effective_mark,
+        "dry_run": bool(dry_run),
+        "changed": changed,
+        "applied": applied,
+        "payload": payload,
+        "overwrites": overwrites,
+    }
+
+
+def move_managed_channel(
+    client: Any,
+    manifest: Manifest,
+    *,
+    channel_id: str,
+    category_id: str | None = None,
+    position: int | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    if category_id is None and position is None:
+        raise ChannelError("move requires category_id or position")
+    return rename_managed_channel(
+        client,
+        manifest,
+        channel_id=channel_id,
+        category_id=category_id,
+        position=position,
+        dry_run=dry_run,
+    )
+
+
+def set_channel_read_only(
+    client: Any,
+    manifest: Manifest,
+    *,
+    channel_id: str,
+    read_only: bool = True,
+    rank_keys: Iterable[str] = (),
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    # Ref: docs/adr/0001-least-privilege-discord-control-plane.md
+    # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
+    keys, rank_role_ids = _resolve_rank_role_ids(manifest, rank_keys)
+    channel, guild_id = _require_channel_for_manifest(client, manifest, channel_id)
+    channel_type = _channel_type(channel, channel_id)
+    if channel_type not in (CHANNEL_TYPES["text"], CHANNEL_TYPES["category"]):
+        raise ChannelError(
+            f"read-only mode is supported only for text channels and categories; "
+            f"channel {channel_id} has type {channel_type}"
+        )
+    bot_id = _bot_user_id(client)
+    for role_id in rank_role_ids:
+        if role_id == guild_id:
+            raise ChannelError("@everyone role id cannot be used as a rank role")
+        if role_id == bot_id:
+            raise ChannelError("bot user id cannot be used as a rank role")
+    current_overwrites = normalize_overwrites(channel.get("permission_overwrites") or [])
+    overwrites = current_overwrites
+    if read_only:
+        overwrites = upsert_overwrite(
+            overwrites,
+            guild_id,
+            0,
+            deny_add=READ_ONLY_DENY,
+            allow_remove=READ_ONLY_DENY,
+        )
+        for existing in list(overwrites):
+            target_id = str(existing["id"])
+            target_type = int(existing["type"])
+            if target_type == 1 and target_id == bot_id:
+                continue
+            overwrites = upsert_overwrite(
+                overwrites,
+                target_id,
+                target_type,
+                deny_add=READ_ONLY_DENY,
+                allow_remove=READ_ONLY_DENY,
+            )
+        for role_id in rank_role_ids:
+            if role_id == bot_id:
+                continue
+            overwrites = upsert_overwrite(
+                overwrites,
+                role_id,
+                0,
+                deny_add=READ_ONLY_DENY,
+                allow_remove=READ_ONLY_DENY,
+            )
+    else:
+        overwrites = upsert_overwrite(
+            overwrites,
+            guild_id,
+            0,
+            deny_remove=READ_ONLY_DENY,
+            remove_if_empty=True,
+        )
+        for existing in list(overwrites):
+            target_id = str(existing["id"])
+            target_type = int(existing["type"])
+            if target_type == 1 and target_id == bot_id:
+                continue
+            overwrites = upsert_overwrite(
+                overwrites,
+                target_id,
+                target_type,
+                deny_remove=READ_ONLY_DENY,
+                remove_if_empty=True,
+            )
+        for role_id in rank_role_ids:
+            if role_id == bot_id:
+                continue
+            overwrites = upsert_overwrite(
+                overwrites,
+                role_id,
+                0,
+                deny_remove=READ_ONLY_DENY,
+                remove_if_empty=True,
+            )
+    overwrites = ensure_bot_overwrite(overwrites, bot_id)
+    changed = _canonical_overwrites(current_overwrites) != _canonical_overwrites(overwrites)
+    applied = False
+    if changed and not dry_run:
+        response = client.modify_channel(
+            str(channel_id), {"permission_overwrites": overwrites}
+        )
+        if not isinstance(response, dict):
+            raise ChannelError(
+                f"PATCH /channels/{channel_id} returned {type(response).__name__}, "
+                "expected an object"
+            )
+        applied = True
+    return {
+        "channel_id": str(channel_id),
+        "guild_id": guild_id,
+        "name": channel.get("name"),
+        "read_only": bool(read_only),
+        "rank_keys": keys,
+        "rank_role_ids": rank_role_ids,
+        "dry_run": bool(dry_run),
+        "changed": changed,
+        "applied": applied,
+        "overwrites": overwrites,
+    }
+
+
+def _snowflake_key(message: dict[str, Any]) -> tuple[int, str]:
+    raw_id = str(message.get("id", ""))
+    try:
+        return int(raw_id), raw_id
+    except ValueError:
+        return 0, raw_id
+
+
+def _chronological_key(message: dict[str, Any]) -> tuple[str, tuple[int, str]]:
+    return str(message.get("timestamp") or ""), _snowflake_key(message)
+
+
+def _fetch_channel_messages(client: Any, channel_id: str) -> list[dict[str, Any]]:
+    collected: dict[str, dict[str, Any]] = {}
+    cursor = "0"
+    while True:
+        page = client.get_messages(channel_id, after=cursor)
+        if page is None:
+            page = []
+        if not isinstance(page, list):
+            raise ChannelError(
+                f"GET /channels/{channel_id}/messages returned {type(page).__name__}, "
+                "expected a list"
+            )
+        page_items: list[dict[str, Any]] = []
+        for item in page:
+            if not isinstance(item, dict):
+                raise ChannelError(
+                    f"GET /channels/{channel_id}/messages returned a non-object entry"
+                )
+            message_id = str(item.get("id") or "").strip()
+            if not message_id:
+                raise ChannelError(
+                    f"GET /channels/{channel_id}/messages returned a message without id"
+                )
+            page_items.append(item)
+            collected[message_id] = item
+        if len(page_items) < MESSAGES_PAGE_LIMIT:
+            break
+        highest = str(max(page_items, key=_snowflake_key)["id"]).strip()
+        if not highest or highest == cursor:
+            raise ChannelError(f"message pagination did not advance for channel {channel_id}")
+        cursor = highest
+    return sorted(collected.values(), key=_chronological_key)
+
+
+def _copy_marker(source_channel_id: str, message_id: str) -> str:
+    return f"[theVoid-copy {source_channel_id}:{message_id}]"
+
+
+def _author_label(message: dict[str, Any], message_id: str) -> str:
+    author = message.get("author")
+    if author is None:
+        author = {}
+    if not isinstance(author, dict):
+        raise ChannelError(f"source message {message_id} has malformed author {author!r}")
+    username = str(author.get("username") or "").strip()
+    global_name = str(author.get("global_name") or "").strip()
+    if username and global_name and global_name != username:
+        return f"{global_name} (@{username})"
+    if username:
+        return username
+    if global_name:
+        return global_name
+    author_id = str(author.get("id") or "").strip()
+    return author_id or "unknown"
+
+
+def _attachment_lines(message: dict[str, Any], message_id: str) -> list[str]:
+    lines: list[str] = []
+    attachments = message.get("attachments") or []
+    if not isinstance(attachments, list):
+        raise ChannelError(
+            f"source message {message_id} attachments must be a list, got {attachments!r}"
+        )
+    for attachment in attachments:
+        if not isinstance(attachment, dict):
+            raise ChannelError(
+                f"source message {message_id} has malformed attachment {attachment!r}"
+            )
+        url = str(attachment.get("url") or "").strip()
+        if not url:
+            raise ChannelError(
+                f"source message {message_id} attachment is missing url: {attachment!r}"
+            )
+        filename = str(attachment.get("filename") or "").strip()
+        lines.append(f"[attachment] {filename}: {url}" if filename else f"[attachment] {url}")
+    embeds = message.get("embeds") or []
+    if not isinstance(embeds, list):
+        raise ChannelError(
+            f"source message {message_id} embeds must be a list, got {embeds!r}"
+        )
+    for embed in embeds:
+        if not isinstance(embed, dict):
+            raise ChannelError(f"source message {message_id} has malformed embed {embed!r}")
+        url = str(embed.get("url") or "").strip()
+        if not url:
+            continue
+        title = str(embed.get("title") or "").strip()
+        lines.append(f"[embed] {title}: {url}" if title else f"[embed] {url}")
+    return lines
+
+
+def _format_copy_parts(
+    message: dict[str, Any], source_channel_id: str, message_id: str
+) -> list[str]:
+    timestamp = str(message.get("timestamp") or "").strip() or "unknown timestamp"
+    author = _author_label(message, message_id)
+    marker = _copy_marker(source_channel_id, message_id)
+    content = message.get("content")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        raise ChannelError(
+            f"source message {message_id} content must be a string, got {content!r}"
+        )
+    annotations = _attachment_lines(message, message_id)
+    body = content
+    if annotations:
+        annotation_block = "\n".join(annotations)
+        body = f"{body}\n{annotation_block}" if body else annotation_block
+    header = f"{marker} [{timestamp}] {author}:"
+    full = f"{header}\n{body}" if body else header
+    if len(full) <= MESSAGE_CONTENT_LIMIT:
+        return [full]
+    if len(header) + 24 >= MESSAGE_CONTENT_LIMIT:
+        raise ChannelError(
+            f"cannot copy message {message_id}: metadata header exceeds the "
+            f"{MESSAGE_CONTENT_LIMIT}-character Discord limit"
+        )
+    chunk_size = MESSAGE_CONTENT_LIMIT - len(header) - 24
+    chunks: list[str] = []
+    remaining = body
+    while len(remaining) > chunk_size:
+        cut = remaining.rfind("\n", 0, chunk_size)
+        if cut < chunk_size // 2:
+            cut = remaining.rfind(" ", 0, chunk_size)
+        if cut < chunk_size // 2:
+            cut = chunk_size
+        else:
+            cut += 1
+        chunks.append(remaining[:cut])
+        remaining = remaining[cut:]
+    if remaining:
+        chunks.append(remaining)
+    if not chunks:
+        raise ChannelError(
+            f"cannot split message {message_id} within the "
+            f"{MESSAGE_CONTENT_LIMIT}-character Discord limit"
+        )
+    total = len(chunks)
+    parts: list[str] = []
+    for index, chunk in enumerate(chunks, start=1):
+        part_header = f"{header} (part {index}/{total})\n"
+        part = f"{part_header}{chunk}"
+        if len(part) > MESSAGE_CONTENT_LIMIT:
+            raise ChannelError(
+                f"copy part {index}/{total} for message {message_id} exceeds the "
+                f"{MESSAGE_CONTENT_LIMIT}-character Discord limit"
+            )
+        parts.append(part)
+    return parts
+
+
+def copy_channel_messages(
+    client: Any,
+    manifest: Manifest,
+    *,
+    source_channel_id: str,
+    target_channel_id: str,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    # Ref: docs/adr/0002-binary-ic-ooc-taxonomy-and-mirror.md
+    # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
+    source_id = str(source_channel_id).strip()
+    target_id = str(target_channel_id).strip()
+    if not source_id or not target_id:
+        raise ChannelError("copy requires non-empty source and target channel IDs")
+    if source_id == target_id:
+        raise ChannelError("copy source and target channels must differ")
+    source_channel, guild_id = _require_channel_for_manifest(client, manifest, source_id)
+    target_channel, target_guild = _require_channel_for_manifest(client, manifest, target_id)
+    if target_guild != guild_id:
+        raise ChannelError(
+            f"copy channels belong to different guilds: {guild_id} and {target_guild}"
+        )
+    if _channel_type(source_channel, source_id) != CHANNEL_TYPES["text"]:
+        raise ChannelError(
+            f"copy source channel {source_id} must be a text channel (type 0)"
+        )
+    if _channel_type(target_channel, target_id) != CHANNEL_TYPES["text"]:
+        raise ChannelError(
+            f"copy target channel {target_id} must be a text channel (type 0)"
+        )
+
+    source_messages = _fetch_channel_messages(client, source_id)
+    existing_target = _fetch_channel_messages(client, target_id)
+    existing_blob = "\n".join(
+        str(message.get("content") or "") for message in existing_target
+    )
+
+    planned: list[tuple[str, list[str]]] = []
+    skipped = 0
+    for message in source_messages:
+        message_id = str(message["id"]).strip()
+        marker = _copy_marker(source_id, message_id)
+        if marker in existing_blob:
+            skipped += 1
+            continue
+        planned.append((message_id, _format_copy_parts(message, source_id, message_id)))
+
+    copied = 0
+    parts_created = 0
+    if not dry_run:
+        for message_id, parts in planned:
+            for part in parts:
+                created = client.create_message(target_id, part)
+                if not isinstance(created, dict) or not created.get("id"):
+                    raise ChannelError(
+                        f"POST /channels/{target_id}/messages for copied message "
+                        f"{message_id} returned no message id: {created!r}"
+                    )
+                parts_created += 1
+            copied += 1
+    return {
+        "source_channel_id": source_id,
+        "target_channel_id": target_id,
+        "guild_id": guild_id,
+        "dry_run": bool(dry_run),
+        "source_messages": len(source_messages),
+        "copied": copied,
+        "would_copy": len(planned),
+        "skipped": skipped,
+        "parts_created": parts_created,
+        "planned": [
+            {"source_message_id": message_id, "part_count": len(parts)}
+            for message_id, parts in planned
+        ],
+    }
+
+
+def delete_managed_channel(
+    client: Any,
+    manifest: Manifest,
+    *,
+    channel_id: str,
+    confirm: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    # Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
+    if not confirm and not dry_run:
+        raise ChannelError(
+            f"refusing to delete channel {channel_id} without confirmation; "
+            "pass --confirm to delete or --dry-run to preview"
+        )
+    if confirm and dry_run:
+        raise ChannelError("pass either --confirm or --dry-run, not both")
+    channel, guild_id = _require_channel_for_manifest(client, manifest, channel_id)
+    channel_type = _channel_type(channel, channel_id)
+    if channel_type not in (
+        CHANNEL_TYPES["text"],
+        CHANNEL_TYPES["voice"],
+        CHANNEL_TYPES["category"],
+    ):
+        raise ChannelError(
+            f"unsupported channel type {channel_type} for channel {channel_id}; "
+            "refusing to delete"
+        )
+    normalize_overwrites(channel.get("permission_overwrites") or [])
+    parent_id = str(channel.get("parent_id") or "").strip()
+    if channel_type == CHANNEL_TYPES["category"] and parent_id:
+        raise ChannelError(
+            f"category {channel_id} has an incoherent parent_id {parent_id}; "
+            "resolve category structure before deleting"
+        )
+    if parent_id:
+        parent = client.get_channel(parent_id)
+        if (
+            not isinstance(parent, dict)
+            or str(parent.get("guild_id") or "") != guild_id
+            or _channel_type(parent, parent_id) != CHANNEL_TYPES["category"]
+        ):
+            raise ChannelError(
+                f"channel {channel_id} references parent category {parent_id}, which is "
+                f"missing, outside guild {guild_id}, or not a category; resolve this "
+                "dependency before deleting"
+            )
+
+    children: list[str] = []
+    if channel_type == CHANNEL_TYPES["category"]:
+        guild_channels = client.get_guild_channels(guild_id)
+        if not isinstance(guild_channels, list):
+            raise ChannelError(
+                f"GET /guilds/{guild_id}/channels returned "
+                f"{type(guild_channels).__name__}, expected a list"
+            )
+        for candidate in guild_channels:
+            if not isinstance(candidate, dict):
+                raise ChannelError(
+                    f"GET /guilds/{guild_id}/channels returned a non-object entry {candidate!r}"
+                )
+            candidate_id = str(candidate.get("id") or "").strip()
+            candidate_parent = str(candidate.get("parent_id") or "").strip()
+            if candidate_parent and candidate_id == candidate_parent:
+                raise ChannelError(
+                    f"channel {candidate_id} has an incoherent self-referencing parent_id"
+                )
+            if candidate_parent == str(channel_id) and candidate_id != str(channel_id):
+                children.append(candidate_id or "(missing id)")
+    if children:
+        raise ChannelError(
+            f"channel {channel_id} still has child channels {', '.join(children)}; "
+            "move or delete them first"
+        )
+
+    deleted = False
+    if not dry_run:
+        client.delete_channel(str(channel_id))
+        deleted = True
+    return {
+        "channel_id": str(channel_id),
+        "guild_id": guild_id,
+        "name": channel.get("name"),
+        "type": channel_type,
+        "dry_run": bool(dry_run),
+        "deleted": deleted,
+        "would_delete": bool(dry_run),
     }

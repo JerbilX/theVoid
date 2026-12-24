@@ -4,23 +4,32 @@ from pathlib import Path
 from thevoid.channels import (
     ChannelError,
     IC_TEMPLATES,
+    CREATE_PRIVATE_THREADS,
+    CREATE_PUBLIC_THREADS,
+    READ_ONLY_DENY,
     apply_mark_to_topic,
+    copy_channel_messages,
     create_managed_channel,
+    delete_managed_channel,
     list_ic_templates,
     mark_managed_channel,
+    move_managed_channel,
     notice_text,
     parse_topic_mark,
+    rename_managed_channel,
     resolve_ic_template,
+    set_channel_read_only,
 )
 from thevoid.config import Manifest
 from thevoid.permissions import (
     BOT_OVERWRITE_ALLOW as EXPECTED_BOT_ALLOW,
     SEND_MESSAGES,
+    SEND_MESSAGES_IN_THREADS,
     VIEW_CHANNEL,
 )
 
 
-def make_manifest(locale="en", guild_id="guild1"):
+def make_manifest(locale="en", guild_id="guild1", ranks=None):
     return Manifest(
         path=Path("/tmp/.thevoid.json"),
         slug="srv",
@@ -30,6 +39,7 @@ def make_manifest(locale="en", guild_id="guild1"):
         locale=locale,
         mirror_visibility="public",
         mirror_path=Path("/tmp/rp-mirror--srv"),
+        ranks=ranks or {},
     )
 
 
@@ -490,6 +500,458 @@ class MarkUpdateTests(unittest.TestCase):
         self.assertEqual(parse_topic_mark("[IC] hello"), "ic")
         self.assertEqual(parse_topic_mark("[OOC] hi"), "ooc")
         self.assertIsNone(parse_topic_mark("plain"))
+
+
+class FakeLifecycleClient(FakeChannelClient):
+    def __init__(self, channels=None, message_history=None):
+        super().__init__()
+        self.channels = {"chan1": self.channel}
+        if channels:
+            self.channels.update({key: dict(value) for key, value in channels.items()})
+        self.message_history = {
+            key: [dict(message) for message in value]
+            for key, value in (message_history or {}).items()
+        }
+        self.deleted = []
+        self._next_message_id = 10000
+
+    def get_channel(self, channel_id):
+        channel = self.channels.get(channel_id)
+        if not isinstance(channel, dict):
+            return {}
+        return dict(channel)
+
+    def get_guild_channels(self, guild_id):
+        return [
+            dict(channel)
+            for channel in self.channels.values()
+            if str(channel.get("guild_id")) == str(guild_id)
+        ]
+
+    def modify_channel(self, channel_id, payload):
+        self.modified.append((channel_id, payload))
+        updated = {**self.channels[channel_id], **payload, "id": channel_id}
+        self.channels[channel_id].update(payload)
+        return updated
+
+    def create_message(self, channel_id, content):
+        self.messages.append((channel_id, content))
+        message_id = str(self._next_message_id)
+        self._next_message_id += 1
+        self.message_history.setdefault(channel_id, []).append(
+            {
+                "id": message_id,
+                "channel_id": channel_id,
+                "timestamp": "2024-01-01T00:00:00+00:00",
+                "content": content,
+                "author": {"id": "bot1", "username": "theVoidBot"},
+                "attachments": [],
+            }
+        )
+        return {"id": message_id}
+
+    def get_messages(self, channel_id, *, after=None):
+        items = list(self.message_history.get(channel_id, []))
+        if after is not None:
+            try:
+                after_id = int(after)
+            except ValueError:
+                after_id = -1
+            items = [item for item in items if int(str(item["id"])) > after_id]
+        return sorted(items, key=lambda item: int(str(item["id"])), reverse=True)
+
+    def delete_channel(self, channel_id):
+        self.deleted.append(channel_id)
+        self.channels.pop(channel_id, None)
+
+
+class ChannelRenameMoveTests(unittest.TestCase):
+    def test_rename_text_channel_changes_name_topic_category_and_position_preserving_overwrites(self):
+        client = FakeLifecycleClient(
+            channels={
+                "cat1": {
+                    "id": "cat1",
+                    "guild_id": "guild1",
+                    "type": 4,
+                    "name": "[IC] stories",
+                    "permission_overwrites": [],
+                }
+            }
+        )
+        client.channels["chan1"]["topic"] = "[OOC] old topic"
+        client.channels["chan1"]["permission_overwrites"] = [
+            {"id": "roleX", "type": 0, "allow": str(SEND_MESSAGES), "deny": "0"}
+        ]
+        result = rename_managed_channel(
+            client,
+            make_manifest(),
+            channel_id="chan1",
+            name="new-room",
+            mark="ic",
+            topic="fresh topic",
+            category_id="cat1",
+            position=3,
+        )
+        self.assertTrue(result["applied"])
+        self.assertEqual(result["mark"], "ic")
+        _, payload = client.modified[0]
+        self.assertEqual(payload["name"], "new-room")
+        self.assertEqual(payload["topic"], "[IC] fresh topic")
+        self.assertEqual(payload["parent_id"], "cat1")
+        self.assertEqual(payload["position"], 3)
+        overwrites = payload["permission_overwrites"]
+        self.assertIsNotNone(overwrite_for(overwrites, "roleX", 0))
+        bot = overwrite_for(overwrites, "bot1", 1)
+        self.assertIsNotNone(bot)
+        self.assertEqual(int(bot["allow"]), EXPECTED_BOT_ALLOW)
+
+    def test_rename_category_preserves_ic_mark_and_bot_overwrite(self):
+        client = FakeLifecycleClient(
+            channels={
+                "cat1": {
+                    "id": "cat1",
+                    "guild_id": "guild1",
+                    "type": 4,
+                    "name": "[OOC] old",
+                    "permission_overwrites": [
+                        {"id": "roleX", "type": 0, "allow": str(VIEW_CHANNEL), "deny": "0"}
+                    ],
+                }
+            }
+        )
+        result = rename_managed_channel(
+            client,
+            make_manifest(),
+            channel_id="cat1",
+            name="historias",
+            mark="ic",
+        )
+        self.assertEqual(result["mark"], "ic")
+        self.assertEqual(result["name"], "[IC] historias")
+        _, payload = client.modified[0]
+        self.assertEqual(payload["name"], "[IC] historias")
+        self.assertIsNotNone(overwrite_for(payload["permission_overwrites"], "roleX", 0))
+        self.assertIsNotNone(overwrite_for(payload["permission_overwrites"], "bot1", 1))
+
+    def test_move_channel_requires_category_or_position_and_dry_run_does_not_mutate(self):
+        client = FakeLifecycleClient()
+        with self.assertRaisesRegex(ChannelError, "category_id or position"):
+            move_managed_channel(client, make_manifest(), channel_id="chan1")
+        client.channels["chan1"]["topic"] = "[IC] room"
+        preview = move_managed_channel(
+            client, make_manifest(), channel_id="chan1", position=4, dry_run=True
+        )
+        self.assertTrue(preview["dry_run"])
+        self.assertTrue(preview["changed"])
+        self.assertFalse(preview["applied"])
+        self.assertEqual(client.modified, [])
+
+    def test_rename_without_detectable_mark_fails_loud(self):
+        client = FakeLifecycleClient()
+        client.channels["chan1"]["topic"] = "plain topic"
+        with self.assertRaisesRegex(ChannelError, r"no detectable \[IC\]/\[OOC\] mark"):
+            rename_managed_channel(
+                client, make_manifest(), channel_id="chan1", name="renamed"
+            )
+        self.assertEqual(client.modified, [])
+
+
+class ReadOnlyModeTests(unittest.TestCase):
+    def test_read_only_denies_send_and_threads_while_preserving_view_and_bot_access(self):
+        client = FakeLifecycleClient()
+        client.channels["chan1"]["permission_overwrites"] = [
+            {
+                "id": "guild1",
+                "type": 0,
+                "allow": str(SEND_MESSAGES),
+                "deny": str(VIEW_CHANNEL),
+            },
+            {
+                "id": "role1",
+                "type": 0,
+                "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                "deny": "0",
+            },
+            {
+                "id": "role2",
+                "type": 0,
+                "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                "deny": "0",
+            },
+        ]
+        manifest = make_manifest(ranks={"officer": "role1"})
+        result = set_channel_read_only(
+            client,
+            manifest,
+            channel_id="chan1",
+            rank_keys=["officer"],
+        )
+        self.assertTrue(result["applied"])
+        overwrites = result["overwrites"]
+        everyone = overwrite_for(overwrites, "guild1", 0)
+        self.assertIsNotNone(everyone)
+        everyone_deny = int(everyone["deny"])
+        self.assertEqual(everyone_deny & READ_ONLY_DENY, READ_ONLY_DENY)
+        self.assertEqual(everyone_deny & VIEW_CHANNEL, VIEW_CHANNEL)
+        self.assertEqual(int(everyone["allow"]) & SEND_MESSAGES, 0)
+        for bit in (
+            SEND_MESSAGES,
+            SEND_MESSAGES_IN_THREADS,
+            CREATE_PUBLIC_THREADS,
+            CREATE_PRIVATE_THREADS,
+        ):
+            self.assertEqual(everyone_deny & bit, bit)
+        role1 = overwrite_for(overwrites, "role1", 0)
+        self.assertIsNotNone(role1)
+        self.assertEqual(int(role1["allow"]) & VIEW_CHANNEL, VIEW_CHANNEL)
+        self.assertEqual(int(role1["deny"]) & READ_ONLY_DENY, READ_ONLY_DENY)
+        role2 = overwrite_for(overwrites, "role2", 0)
+        self.assertIsNotNone(role2)
+        self.assertEqual(int(role2["allow"]) & VIEW_CHANNEL, VIEW_CHANNEL)
+        self.assertEqual(int(role2["allow"]) & SEND_MESSAGES, 0)
+        self.assertEqual(int(role2["deny"]) & READ_ONLY_DENY, READ_ONLY_DENY)
+        bot = overwrite_for(overwrites, "bot1", 1)
+        self.assertIsNotNone(bot)
+        self.assertEqual(int(bot["allow"]) & EXPECTED_BOT_ALLOW, EXPECTED_BOT_ALLOW)
+        self.assertEqual(int(bot["deny"]) & SEND_MESSAGES, 0)
+        self.assertEqual(client.modified[0][1]["permission_overwrites"], overwrites)
+
+    def test_read_only_dry_run_reports_change_without_patching(self):
+        client = FakeLifecycleClient()
+        result = set_channel_read_only(
+            client, make_manifest(), channel_id="chan1", dry_run=True
+        )
+        self.assertTrue(result["dry_run"])
+        self.assertTrue(result["changed"])
+        self.assertFalse(result["applied"])
+        self.assertEqual(client.modified, [])
+
+
+class CopyChannelMessagesTests(unittest.TestCase):
+    def _history(self):
+        return {
+            "src1": [
+                {
+                    "id": "8",
+                    "timestamp": "2024-01-01T10:05:00+00:00",
+                    "content": "second https://example.com/ref",
+                    "author": {"id": "u2", "username": "bob"},
+                    "attachments": [],
+                },
+                {
+                    "id": "10",
+                    "timestamp": "2024-01-01T10:00:00+00:00",
+                    "content": "first",
+                    "author": {"id": "u1", "username": "alice", "global_name": "Alicia"},
+                    "attachments": [],
+                },
+                {
+                    "id": "11",
+                    "timestamp": "2024-01-01T10:10:00+00:00",
+                    "content": "z" * 2500,
+                    "author": {"id": "u3", "username": "carol"},
+                    "attachments": [
+                        {
+                            "filename": "map.png",
+                            "url": "https://cdn.example/map.png",
+                        }
+                    ],
+                },
+            ]
+        }
+
+    def _client(self):
+        channels = {
+            "src1": {
+                "id": "src1",
+                "guild_id": "guild1",
+                "type": 0,
+                "name": "source",
+                "topic": "[IC] source",
+                "permission_overwrites": [],
+            },
+            "dst1": {
+                "id": "dst1",
+                "guild_id": "guild1",
+                "type": 0,
+                "name": "target",
+                "topic": "[IC] target",
+                "permission_overwrites": [],
+            },
+            "cat1": {
+                "id": "cat1",
+                "guild_id": "guild1",
+                "type": 4,
+                "name": "[IC] category",
+                "permission_overwrites": [],
+            },
+        }
+        return FakeLifecycleClient(channels=channels, message_history=self._history())
+
+    def test_copy_orders_chronologically_splits_long_messages_and_preserves_metadata(self):
+        client = self._client()
+        result = copy_channel_messages(
+            client,
+            make_manifest(),
+            source_channel_id="src1",
+            target_channel_id="dst1",
+        )
+        self.assertEqual(result["source_messages"], 3)
+        self.assertEqual(result["copied"], 3)
+        self.assertEqual(result["skipped"], 0)
+        target_payloads = [
+            content for channel_id, content in client.messages if channel_id == "dst1"
+        ]
+        self.assertGreater(result["parts_created"], 3)
+        for payload in target_payloads:
+            self.assertLessEqual(len(payload), 2000)
+        first_index = next(i for i, payload in enumerate(target_payloads) if "first" in payload)
+        second_index = next(i for i, payload in enumerate(target_payloads) if "second" in payload)
+        long_index = next(i for i, payload in enumerate(target_payloads) if "z" * 20 in payload)
+        self.assertLess(first_index, second_index)
+        self.assertLess(second_index, long_index)
+        self.assertIn("Alicia (@alice)", target_payloads[first_index])
+        self.assertIn("2024-01-01T10:00:00+00:00", target_payloads[first_index])
+        self.assertIn("https://example.com/ref", target_payloads[second_index])
+        long_parts = [payload for payload in target_payloads if "theVoid-copy src1:11" in payload]
+        self.assertGreater(len(long_parts), 1)
+        self.assertEqual(sum(payload.count("z") for payload in long_parts), 2500)
+        combined_long = "\n".join(long_parts)
+        self.assertIn("https://cdn.example/map.png", combined_long)
+        self.assertIn("map.png", combined_long)
+        self.assertIn("carol", combined_long)
+
+    def test_copy_dry_run_and_basic_idempotency(self):
+        client = self._client()
+        preview = copy_channel_messages(
+            client,
+            make_manifest(),
+            source_channel_id="src1",
+            target_channel_id="dst1",
+            dry_run=True,
+        )
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(preview["copied"], 0)
+        self.assertEqual(preview["would_copy"], 3)
+        self.assertEqual(preview["parts_created"], 0)
+        self.assertEqual(len(preview["planned"]), 3)
+        self.assertTrue(any(entry["part_count"] > 1 for entry in preview["planned"]))
+        self.assertEqual(client.messages, [])
+
+        first = copy_channel_messages(
+            client,
+            make_manifest(),
+            source_channel_id="src1",
+            target_channel_id="dst1",
+        )
+        self.assertEqual(first["copied"], 3)
+        calls_after_first = len(client.messages)
+        second = copy_channel_messages(
+            client,
+            make_manifest(),
+            source_channel_id="src1",
+            target_channel_id="dst1",
+        )
+        self.assertEqual(second["copied"], 0)
+        self.assertEqual(second["skipped"], 3)
+        self.assertEqual(len(client.messages), calls_after_first)
+
+
+class DeleteChannelTests(unittest.TestCase):
+    def _client(self):
+        return FakeLifecycleClient(
+            channels={
+                "chan1": {
+                    "id": "chan1",
+                    "guild_id": "guild1",
+                    "type": 0,
+                    "name": "room",
+                    "permission_overwrites": [],
+                },
+                "cat1": {
+                    "id": "cat1",
+                    "guild_id": "guild1",
+                    "type": 4,
+                    "name": "[IC] category",
+                    "permission_overwrites": [],
+                },
+                "child1": {
+                    "id": "child1",
+                    "guild_id": "guild1",
+                    "type": 0,
+                    "name": "child",
+                    "parent_id": "cat1",
+                    "permission_overwrites": [],
+                },
+            }
+        )
+
+    def test_delete_requires_confirm_or_dry_run(self):
+        client = self._client()
+        with self.assertRaisesRegex(ChannelError, "--confirm.*--dry-run"):
+            delete_managed_channel(client, make_manifest(), channel_id="chan1")
+        self.assertEqual(client.deleted, [])
+
+    def test_delete_dry_run_then_confirm(self):
+        client = self._client()
+        preview = delete_managed_channel(
+            client, make_manifest(), channel_id="chan1", dry_run=True
+        )
+        self.assertTrue(preview["would_delete"])
+        self.assertFalse(preview["deleted"])
+        self.assertEqual(client.deleted, [])
+
+        result = delete_managed_channel(
+            client, make_manifest(), channel_id="chan1", confirm=True
+        )
+        self.assertTrue(result["deleted"])
+        self.assertEqual(client.deleted, ["chan1"])
+
+    def test_delete_rejects_category_with_children_and_incoherent_dependencies(self):
+        client = self._client()
+        with self.assertRaisesRegex(ChannelError, "child channels.*child1"):
+            delete_managed_channel(
+                client, make_manifest(), channel_id="cat1", confirm=True
+            )
+        client.channels["broken"] = {
+            "id": "broken",
+            "guild_id": "guild1",
+            "type": 0,
+            "name": "broken",
+            "parent_id": "missing-cat",
+            "permission_overwrites": [],
+        }
+        with self.assertRaisesRegex(ChannelError, "references parent category"):
+            delete_managed_channel(
+                client, make_manifest(), channel_id="broken", confirm=True
+            )
+        client.channels["bad-overwrite"] = {
+            "id": "bad-overwrite",
+            "guild_id": "guild1",
+            "type": 0,
+            "name": "bad",
+            "permission_overwrites": [{"type": 0, "allow": "0", "deny": "0"}],
+        }
+        with self.assertRaisesRegex(ChannelError, "malformed permission overwrite"):
+            delete_managed_channel(
+                client, make_manifest(), channel_id="bad-overwrite", confirm=True
+            )
+        wrong_guild = FakeLifecycleClient(
+            channels={
+                "other": {
+                    "id": "other",
+                    "guild_id": "guild2",
+                    "type": 0,
+                    "name": "other",
+                    "permission_overwrites": [],
+                }
+            }
+        )
+        with self.assertRaisesRegex(ChannelError, "belongs to guild guild2"):
+            delete_managed_channel(
+                wrong_guild, make_manifest(), channel_id="other", confirm=True
+            )
+        self.assertEqual(client.deleted, [])
 
 
 if __name__ == "__main__":

@@ -13,13 +13,18 @@ from thevoid.channels import (
     ChannelError,
     apply_channel_visibility,
     audit_channel_visibility,
+    copy_channel_messages,
     create_managed_channel,
+    delete_managed_channel,
     ensure_rank_roles,
     grant_access,
     list_rank_roles,
     mark_managed_channel,
+    move_managed_channel,
     normalize_mark,
+    rename_managed_channel,
     revoke_access,
+    set_channel_read_only,
 )
 from thevoid.commands import (
     build_status,
@@ -96,6 +101,73 @@ def build_parser() -> argparse.ArgumentParser:
     channel_mark = channel_sub.add_parser("mark", help="apply the dual [IC]/[OOC] mark to a channel")
     channel_mark.add_argument("--channel", "--channel-id", dest="channel_id", required=True)
     channel_mark.add_argument("--mark", "--kind", dest="mark", required=True)
+
+    channel_rename = channel_sub.add_parser(
+        "rename", help="rename or move a managed channel/category preserving marks and bot overwrite"
+    )
+    channel_rename.add_argument("--channel", "--channel-id", dest="channel_id", required=True)
+    channel_rename.add_argument("--name", default=None)
+    channel_rename.add_argument("--mark", "--kind", dest="mark", default=None)
+    channel_rename.add_argument("--topic", default=None)
+    channel_rename.add_argument(
+        "--category", "--category-id", dest="category_id", default=None
+    )
+    channel_rename.add_argument("--position", type=int, default=None)
+    channel_rename.add_argument("--dry-run", action="store_true")
+    channel_rename.add_argument("--json", action="store_true", dest="json_output")
+
+    channel_move = channel_sub.add_parser(
+        "move", help="move a channel to another category or position"
+    )
+    channel_move.add_argument("--channel", "--channel-id", dest="channel_id", required=True)
+    channel_move.add_argument(
+        "--category", "--category-id", dest="category_id", default=None
+    )
+    channel_move.add_argument("--position", type=int, default=None)
+    channel_move.add_argument("--dry-run", action="store_true")
+    channel_move.add_argument("--json", action="store_true", dest="json_output")
+
+    channel_read_only = channel_sub.add_parser(
+        "read-only", help="deny SEND_MESSAGES and thread creation to @everyone"
+    )
+    channel_read_only.add_argument(
+        "--channel",
+        "--channel-id",
+        "--category",
+        "--category-id",
+        dest="channels",
+        action="append",
+        required=True,
+    )
+    channel_read_only.add_argument(
+        "--rank",
+        dest="ranks",
+        action="append",
+        default=[],
+        help="rank key from .thevoid.json to also make read-only (repeatable or comma-separated)",
+    )
+    channel_read_only.add_argument("--dry-run", action="store_true")
+    channel_read_only.add_argument("--json", action="store_true", dest="json_output")
+
+    channel_copy = channel_sub.add_parser(
+        "copy", help="copy message history from a source channel to a target channel"
+    )
+    channel_copy.add_argument(
+        "--source", "--source-channel", "--from", dest="source_channel_id", required=True
+    )
+    channel_copy.add_argument(
+        "--target", "--target-channel", "--to", dest="target_channel_id", required=True
+    )
+    channel_copy.add_argument("--dry-run", action="store_true")
+    channel_copy.add_argument("--json", action="store_true", dest="json_output")
+
+    channel_delete = channel_sub.add_parser(
+        "delete", help="delete a managed channel/category with explicit confirmation"
+    )
+    channel_delete.add_argument("--channel", "--channel-id", dest="channel_id", required=True)
+    channel_delete.add_argument("--confirm", action="store_true")
+    channel_delete.add_argument("--dry-run", action="store_true")
+    channel_delete.add_argument("--json", action="store_true", dest="json_output")
 
     access_parser = subparsers.add_parser("access", help="grant or revoke nominal visibility access")
     access_sub = access_parser.add_subparsers(dest="access_action")
@@ -264,7 +336,131 @@ def _handle_channel(args: argparse.Namespace) -> int:
         )
         print(f"marked channel: {args.channel_id} ({updated.get('name') if isinstance(updated, dict) else ''})")
         return 0
-    raise ConfigError("channel requires an action: create or mark")
+    if args.channel_action == "rename":
+        manifest, _, client = _api_client(args.manifest)
+        require_guild_id(manifest)
+        result = rename_managed_channel(
+            client,
+            manifest,
+            channel_id=args.channel_id,
+            name=args.name,
+            mark=args.mark,
+            topic=args.topic,
+            category_id=args.category_id,
+            position=args.position,
+            dry_run=args.dry_run,
+        )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            if result["dry_run"]:
+                state = "would update" if result["changed"] else "unchanged"
+            else:
+                state = "updated" if result["applied"] else "unchanged"
+            print(f"channel {result['channel_id']} ({result.get('name')}): {state}")
+        return 0
+    if args.channel_action == "move":
+        manifest, _, client = _api_client(args.manifest)
+        require_guild_id(manifest)
+        result = move_managed_channel(
+            client,
+            manifest,
+            channel_id=args.channel_id,
+            category_id=args.category_id,
+            position=args.position,
+            dry_run=args.dry_run,
+        )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            if result["dry_run"]:
+                state = "would move" if result["changed"] else "unchanged"
+            else:
+                state = "moved" if result["applied"] else "unchanged"
+            print(f"channel {result['channel_id']} ({result.get('name')}): {state}")
+        return 0
+    if args.channel_action == "read-only":
+        manifest, _, client = _api_client(args.manifest)
+        require_guild_id(manifest)
+        channels = _split_ids(args.channels)
+        if not channels:
+            raise ConfigError("channel read-only requires at least one --channel ID")
+        ranks = _split_ids(args.ranks)
+        results = [
+            set_channel_read_only(
+                client,
+                manifest,
+                channel_id=channel_id,
+                read_only=True,
+                rank_keys=ranks,
+                dry_run=args.dry_run,
+            )
+            for channel_id in channels
+        ]
+        payload = {
+            "read_only": True,
+            "dry_run": bool(args.dry_run),
+            "ranks": ranks,
+            "channels": results,
+        }
+        if args.json_output:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            for result in results:
+                if result["dry_run"]:
+                    state = "would update" if result["changed"] else "unchanged"
+                else:
+                    state = "updated" if result["applied"] else "unchanged"
+                print(
+                    f"channel {result['channel_id']} ({result.get('name')}): "
+                    f"{state} read_only={result['read_only']}"
+                )
+        return 0
+    if args.channel_action == "copy":
+        manifest, _, client = _api_client(args.manifest)
+        require_guild_id(manifest)
+        result = copy_channel_messages(
+            client,
+            manifest,
+            source_channel_id=args.source_channel_id,
+            target_channel_id=args.target_channel_id,
+            dry_run=args.dry_run,
+        )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            verb = "would copy" if result["dry_run"] else "copied"
+            print(
+                f"channel copy {result['source_channel_id']} -> "
+                f"{result['target_channel_id']}: {verb} {result['would_copy'] if result['dry_run'] else result['copied']} "
+                f"message(s), skipped={result['skipped']}, "
+                f"parts_created={result['parts_created']}"
+            )
+        return 0
+    if args.channel_action == "delete":
+        manifest, _, client = _api_client(args.manifest)
+        require_guild_id(manifest)
+        result = delete_managed_channel(
+            client,
+            manifest,
+            channel_id=args.channel_id,
+            confirm=args.confirm,
+            dry_run=args.dry_run,
+        )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            if result["dry_run"]:
+                print(
+                    f"channel {result['channel_id']} ({result.get('name')}): "
+                    "would delete (dry-run)"
+                )
+            else:
+                print(f"deleted channel {result['channel_id']} ({result.get('name')})")
+        return 0
+    raise ConfigError(
+        "channel requires an action: create, mark, rename, move, read-only, copy or delete"
+    )
 
 
 def _handle_access(args: argparse.Namespace) -> int:
