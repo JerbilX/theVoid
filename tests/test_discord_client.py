@@ -122,6 +122,26 @@ class DiscordClientTests(unittest.TestCase):
         self.assertEqual([m["user"]["id"] for m in members], ["1", "2", "3"])
         self.assertIn("after=2", opener.requests[1].full_url)
 
+    def test_create_and_modify_guild_role_endpoints(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse({"id": "55", "name": "initiate", "permissions": "0"}),
+                FakeResponse({"id": "55", "name": "initiate", "permissions": "0"}),
+            ]
+        )
+        client = DiscordClient("tok", urlopen=opener)
+        created = client.create_guild_role("guild1", {"name": "initiate", "permissions": "0"})
+        self.assertEqual(created["id"], "55")
+        client.modify_guild_role("guild1", "55", {"permissions": "0"})
+        posts = opener.requests[0]
+        patches = opener.requests[1]
+        self.assertEqual(posts.get_method(), "POST")
+        self.assertEqual(posts.full_url, "https://discord.com/api/v10/guilds/guild1/roles")
+        self.assertEqual(patches.get_method(), "PATCH")
+        self.assertEqual(
+            patches.full_url, "https://discord.com/api/v10/guilds/guild1/roles/55"
+        )
+
     def test_modify_current_application_install_params_payload(self):
         opener = FakeUrlopen([FakeResponse({"id": "app1"})])
         client = DiscordClient("tok", urlopen=opener)

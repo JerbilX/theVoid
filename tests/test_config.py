@@ -92,6 +92,49 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_manifest(self.dir / "missing.json")
 
+    def test_ranks_optional_backward_compatible(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        self.assertEqual(dict(manifest.ranks), {})
+
+    def test_ranks_accepts_snowflakes_and_empty_provisioning_values(self):
+        path = self.write_manifest(
+            {
+                "slug": "s",
+                "ranks": {
+                    "initiate": "123456789012345678",
+                    "member": "",
+                    "officer": None,
+                },
+            }
+        )
+        manifest = load_manifest(path)
+        self.assertEqual(
+            dict(manifest.ranks),
+            {
+                "initiate": "123456789012345678",
+                "member": "",
+                "officer": "",
+            },
+        )
+
+    def test_ranks_rejects_invalid_shape_keys_and_values(self):
+        cases = [
+            ["not", "an", "object"],
+            {"": "123"},
+            {"   ": "123"},
+            {"member": "not-a-snowflake"},
+            {"member": "123abc"},
+            {"member": True},
+            {"member": 123},
+            {"member": ["123"]},
+        ]
+        for bad_ranks in cases:
+            with self.subTest(bad_ranks=bad_ranks):
+                path = self.write_manifest({"slug": "s", "ranks": bad_ranks})
+                with self.assertRaisesRegex(ConfigError, "ranks"):
+                    load_manifest(path)
+
 
 class CredentialsTests(unittest.TestCase):
     def setUp(self):

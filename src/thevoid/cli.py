@@ -11,8 +11,12 @@ from thevoid import __version__
 from thevoid.bootstrap import initialize
 from thevoid.channels import (
     ChannelError,
+    apply_channel_visibility,
+    audit_channel_visibility,
     create_managed_channel,
+    ensure_rank_roles,
     grant_access,
+    list_rank_roles,
     mark_managed_channel,
     normalize_mark,
     revoke_access,
@@ -103,6 +107,55 @@ def build_parser() -> argparse.ArgumentParser:
         action_parser.add_argument(
             "--user", "--user-id", dest="users", action="append", required=True
         )
+
+    roles_parser = subparsers.add_parser(
+        "roles", help="list or ensure IC rank roles mapped in .thevoid.json ranks"
+    )
+    roles_sub = roles_parser.add_subparsers(dest="roles_action")
+    roles_list = roles_sub.add_parser("list", help="list rank roles and mapping status")
+    roles_list.add_argument("--json", action="store_true", dest="json_output")
+    roles_ensure = roles_sub.add_parser(
+        "ensure", help="create or normalize rank roles with zero permissions"
+    )
+    roles_ensure.add_argument("--dry-run", action="store_true")
+    roles_ensure.add_argument("--json", action="store_true", dest="json_output")
+
+    visibility_parser = subparsers.add_parser(
+        "visibility", help="apply or audit rank-based channel/category visibility"
+    )
+    visibility_sub = visibility_parser.add_subparsers(dest="visibility_action")
+    for action, help_text in (
+        ("apply", "apply restricted -VIEW and rank VIEW_CHANNEL allows"),
+        ("audit", "audit visibility matrix and ADR-0001 bot overwrite"),
+    ):
+        action_parser = visibility_sub.add_parser(action, help=help_text)
+        action_parser.add_argument(
+            "--channel",
+            "--channel-id",
+            "--category",
+            "--category-id",
+            dest="channels",
+            action="append",
+            required=True,
+        )
+        action_parser.add_argument(
+            "--rank",
+            dest="ranks",
+            action="append",
+            default=[],
+            help="rank key from .thevoid.json (repeatable or comma-separated)",
+        )
+        restriction = action_parser.add_mutually_exclusive_group()
+        restriction.add_argument(
+            "--restricted", dest="restricted", action="store_true"
+        )
+        restriction.add_argument(
+            "--unrestricted", "--public", dest="restricted", action="store_false"
+        )
+        action_parser.set_defaults(restricted=True)
+        if action == "apply":
+            action_parser.add_argument("--dry-run", action="store_true")
+        action_parser.add_argument("--json", action="store_true", dest="json_output")
 
     init_parser = subparsers.add_parser(
         "init", help="bootstrap manifest, 0600 credentials, mirror, doctor and bot-profile"
@@ -226,6 +279,118 @@ def _handle_access(args: argparse.Namespace) -> int:
         revoke_access(client, channel_id=args.channel_id, user_ids=users)
         print(f"revoked VIEW_CHANNEL on channel {args.channel_id} from {', '.join(users)}")
     return 0
+
+
+def _handle_roles(args: argparse.Namespace) -> int:
+    if args.roles_action not in ("list", "ensure"):
+        raise ConfigError("roles requires an action: list or ensure")
+    manifest, _, client = _api_client(args.manifest)
+    if args.roles_action == "list":
+        entries = list_rank_roles(client, manifest)
+        payload = {"guild_id": manifest.guild_id, "ranks": entries}
+        if args.json_output:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            if not entries:
+                print("no rank roles configured under 'ranks' in manifest")
+            for entry in entries:
+                line = (
+                    f"rank {entry['key']}: status={entry['status']} "
+                    f"role_id={entry['role_id'] or '(none)'} name={entry['name']}"
+                )
+                if entry["issues"]:
+                    line += f" issues={'; '.join(entry['issues'])}"
+                print(line)
+        return 0
+    result = ensure_rank_roles(client, manifest, dry_run=args.dry_run)
+    if args.json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        if not result["ranks"]:
+            print("no rank roles configured under 'ranks' in manifest")
+        for key, role_id in result["ranks"].items():
+            print(f"rank {key}: {role_id or '(pending dry-run creation)'}")
+        for entry in result["created"]:
+            action = "would create" if entry.get("would_create") else "created"
+            print(f"{action} role {entry['name']!r}: {entry['role_id'] or '(dry-run)'}")
+        for entry in result["updated"]:
+            action = "would normalize" if entry.get("would_update") else "normalized"
+            print(f"{action} role {entry['name']!r} ({entry['role_id']}) permissions=0")
+        for entry in result["existing"]:
+            print(f"unchanged role {entry['name']!r} ({entry['role_id']})")
+    return 0
+
+
+def _handle_visibility(args: argparse.Namespace) -> int:
+    if args.visibility_action not in ("apply", "audit"):
+        raise ConfigError("visibility requires an action: apply or audit")
+    manifest, _, client = _api_client(args.manifest)
+    require_guild_id(manifest)
+    channels = _split_ids(args.channels)
+    if not channels:
+        raise ConfigError("visibility requires at least one --channel ID")
+    ranks = _split_ids(args.ranks)
+    if args.visibility_action == "apply":
+        results = [
+            apply_channel_visibility(
+                client,
+                manifest,
+                channel_id=channel_id,
+                rank_keys=ranks,
+                restricted=args.restricted,
+                dry_run=args.dry_run,
+            )
+            for channel_id in channels
+        ]
+        payload = {
+            "restricted": bool(args.restricted),
+            "dry_run": bool(args.dry_run),
+            "ranks": ranks,
+            "channels": results,
+        }
+        if args.json_output:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            for result in results:
+                if result["dry_run"]:
+                    state = "would update" if result["changed"] else "unchanged"
+                else:
+                    state = "updated" if result["applied"] else "unchanged"
+                print(
+                    f"channel {result['channel_id']} ({result.get('name')}): "
+                    f"{state} restricted={result['restricted']}"
+                )
+        return 0
+
+    reports = [
+        audit_channel_visibility(
+            client,
+            manifest,
+            channel_id=channel_id,
+            rank_keys=ranks,
+            restricted=args.restricted,
+        )
+        for channel_id in channels
+    ]
+    ok = all(report["ok"] for report in reports)
+    payload = {
+        "restricted": bool(args.restricted),
+        "ok": ok,
+        "ranks": ranks,
+        "channels": reports,
+    }
+    if args.json_output:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        for report in reports:
+            status = "OK" if report["ok"] else "FAIL"
+            print(
+                f"channel {report['channel_id']} ({report.get('name')}): {status} "
+                f"restricted={report['restricted']}"
+            )
+            for issue in report["issues"]:
+                print(f"  issue: {issue}")
+    return 0 if ok else 1
 
 
 def _handle_init(args: argparse.Namespace) -> int:
@@ -383,6 +548,12 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.command == "access":
         return _handle_access(args)
+
+    if args.command == "roles":
+        return _handle_roles(args)
+
+    if args.command == "visibility":
+        return _handle_visibility(args)
 
     if args.command == "init":
         return _handle_init(args)
