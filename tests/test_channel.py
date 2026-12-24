@@ -613,6 +613,73 @@ class ChannelRenameMoveTests(unittest.TestCase):
         self.assertIsNotNone(bot)
         self.assertEqual(int(bot["allow"]), EXPECTED_BOT_ALLOW)
 
+    def test_rename_text_channel_mark_change_publishes_localized_pinned_notice(self):
+        cases = [
+            ("[IC] old topic", "ooc", "[OOC] old topic", "Solo coordinación"),
+            ("[OOC] old topic", "ic", "[IC] old topic", "Mantené el roleplay"),
+        ]
+        for initial_topic, mark, expected_topic, expected_notice in cases:
+            with self.subTest(mark=mark):
+                client = FakeLifecycleClient()
+                client.channels["chan1"]["topic"] = initial_topic
+                result = rename_managed_channel(
+                    client,
+                    make_manifest(locale="es"),
+                    channel_id="chan1",
+                    mark=mark,
+                )
+                self.assertTrue(result["applied"])
+                self.assertTrue(result["changed"])
+                self.assertTrue(result["pinned_notice_updated"])
+                self.assertEqual(result["mark"], mark)
+                self.assertEqual(client.modified[0][1]["topic"], expected_topic)
+                self.assertEqual(len(client.messages), 1)
+                self.assertEqual(client.messages[0][0], "chan1")
+                self.assertIn(f"[{mark.upper()}]", client.messages[0][1])
+                self.assertIn(expected_notice, client.messages[0][1])
+                self.assertEqual(client.pinned, [("chan1", "10000")])
+
+    def test_rename_without_mark_change_does_not_publish_pinned_notice(self):
+        client = FakeLifecycleClient()
+        client.channels["chan1"]["topic"] = "[IC] old topic"
+        same_mark = rename_managed_channel(
+            client,
+            make_manifest(),
+            channel_id="chan1",
+            name="renamed",
+            mark="ic",
+        )
+        self.assertTrue(same_mark["applied"])
+        self.assertFalse(same_mark["pinned_notice_updated"])
+        no_mark = rename_managed_channel(
+            client,
+            make_manifest(),
+            channel_id="chan1",
+            topic="fresh topic",
+        )
+        self.assertTrue(no_mark["applied"])
+        self.assertFalse(no_mark["pinned_notice_updated"])
+        self.assertEqual(client.messages, [])
+        self.assertEqual(client.pinned, [])
+
+    def test_rename_dry_run_mark_change_does_not_publish_or_pin(self):
+        client = FakeLifecycleClient()
+        client.channels["chan1"]["topic"] = "[IC] old topic"
+        result = rename_managed_channel(
+            client,
+            make_manifest(locale="es"),
+            channel_id="chan1",
+            mark="ooc",
+            dry_run=True,
+        )
+        self.assertTrue(result["changed"])
+        self.assertFalse(result["applied"])
+        self.assertFalse(result["pinned_notice_updated"])
+        self.assertEqual(result["payload"]["topic"], "[OOC] old topic")
+        self.assertEqual(client.modified, [])
+        self.assertEqual(client.messages, [])
+        self.assertEqual(client.pinned, [])
+
     def test_rename_category_preserves_ic_mark_and_bot_overwrite(self):
         client = FakeLifecycleClient(
             channels={
@@ -636,6 +703,9 @@ class ChannelRenameMoveTests(unittest.TestCase):
         )
         self.assertEqual(result["mark"], "ic")
         self.assertEqual(result["name"], "[IC] historias")
+        self.assertFalse(result["pinned_notice_updated"])
+        self.assertEqual(client.messages, [])
+        self.assertEqual(client.pinned, [])
         _, payload = client.modified[0]
         self.assertEqual(payload["name"], "[IC] historias")
         self.assertIsNotNone(overwrite_for(payload["permission_overwrites"], "roleX", 0))
