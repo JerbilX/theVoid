@@ -39,7 +39,7 @@ El objetivo final es que el bot administre la estructura del servidor **a favor 
 - **Resultado:** los jugadores crean y comparten sus propios ambientes de rol sin intervención manual de un administrador.
 
 ### `v0.3.0` — Reestructuración Base, Rangos de Guild y Mensajería Guiada
-- **Estado:** Planificado (Issues creadas en el milestone `v0.3.0`).
+- **Estado:** Implementado en `dev` (pendiente de promoción a `main` y tag `v0.3.0`).
 - **Alcance:**
   - Corrección de `theVoid doctor` para resolver el miembro del bot mediante `bot_user_id`.
   - Contrato arquitectónico `ADR-0005`: separación de administración (`Admin` único del dueño + bot sin `Administrator`) vs. rangos IC, visibilidad explícita por rango, mensajería guiada y resguardo de configuraciones no secretas en un repo privado externo (`theVoid-config`, cero secretos en git).

@@ -10,10 +10,10 @@ description: >-
 
 # `theVoid` — Discord Roleplay Control Room
 
-Operate multiple Roleplay Discord servers over **Discord REST API v10** with strict Least-Privilege (`docs/adr/0001`), binary `[IC]`/`[OOC]` separation (`docs/adr/0002`), inspection-first self-bootstrap (`docs/adr/0003`), and an optional lightweight Gateway v10 daemon (`docs/adr/0004`). The base CLI remains 100% stdlib-only (`dependencies = []`); the daemon runtime is installed separately via `pip install 'theVoid[daemon]'` (`websockets`) and runs outbound-only with `intents = 0` by default.
+Operate multiple Roleplay Discord servers over **Discord REST API v10** with strict Least-Privilege (`docs/adr/0001`), binary `[IC]`/`[OOC]` separation (`docs/adr/0002`), inspection-first self-bootstrap (`docs/adr/0003`), an optional lightweight Gateway v10 daemon (`docs/adr/0004`), and rank-based visibility, guided messages, and external private config separation (`docs/adr/0005`). The base CLI remains 100% stdlib-only (`dependencies = []`); the daemon runtime is installed separately via `pip install 'theVoid[daemon]'` (`websockets`) and runs outbound-only with `intents = 0` by default.
 
 > [!IMPORTANT]
-> Never print, log, or commit `DISCORD_BOT_TOKEN` or any credential value. All secrets live exclusively in `~/.config/thevoid/<server-slug>.env` with mode `0600`.
+> Never print, log, or commit `DISCORD_BOT_TOKEN` or any credential value. Keep server-specific non-secret config (`.thevoid.json`, layouts, rank mappings, managed message IDs) in an external private repository (e.g., `theVoid-config`), never in `theVoid`. All secrets live exclusively in `~/.config/thevoid/<server-slug>.env` with mode `0600`.
 
 ## 1. Self-Bootstrap Flow (`docs/adr/0003`)
 
@@ -50,10 +50,21 @@ Operate multiple Roleplay Discord servers over **Discord REST API v10** with str
   ```bash
   theVoid bot-profile
   ```
-- **Create/mark categories and channels (`[IC]` or `[OOC]`):**
-  Applies dual marking (`topic` prefix + localized `en`/`es` pinned notice) and auto-injects the bot overwrite so it never loses access.
+- **Manage channels & categories (`[IC]`/`[OOC]`, lifecycle, copy, read-only):**
+  Creates/marks channels with dual marking (`topic` prefix + localized `en`/`es` pinned notice), renames/moves while preserving history and bot overwrites (`ADR-0001`), sets read-only posture, copies message history chronologically (blocking `[OOC]` → `[IC]` leaks per `ADR-0002`), and deletes unused channels only with explicit `--confirm` or `--dry-run`.
   ```bash
-  theVoid channel --help
+  theVoid channel <create|mark|rename|move|read-only|copy|delete> --help
+  ```
+- **Manage IC rank roles & visibility matrix (`docs/adr/0005`):**
+  Lists/creates/normalizes guild rank roles mapped in `.thevoid.json` (`ranks`, strictly separate from owner `Admin` and never granting `Administrator`), and applies/audits restricted `-VIEW` overwrites on `@everyone` with `VIEW_CHANNEL` allows for target rank roles while always preserving/injecting the bot overwrite (`ADR-0001`).
+  ```bash
+  theVoid roles <list|ensure> --help
+  theVoid visibility <apply|audit> --help
+  ```
+- **Manage guided messages & safe cleanup (`docs/adr/0005`):**
+  Renders localized (`en`/`es`) `welcome`, `area_guide`, and `notice` templates, publishes or updates existing messages idempotently in place by `message_id` (`PATCH`), lists recent messages with IDs, and deletes only explicit message IDs with `--confirm` or `--dry-run` (no blind bulk delete).
+  ```bash
+  theVoid messages <render|publish|list|delete> --help
   ```
 - **Manage nominal visibility on restricted rooms:**
   Denies `VIEW_CHANNEL` to `@everyone` and grants explicit allow overwrites to the bot and invited users.
