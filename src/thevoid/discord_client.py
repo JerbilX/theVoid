@@ -18,6 +18,20 @@ def _require_nonempty_str(value: Any, name: str) -> str:
         raise ValueError(f"{name} must be a non-empty string")
     return value
 
+
+MESSAGE_CONTENT_LIMIT = 2000
+
+
+def _validate_message_content(content: Any) -> str:
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("message content must be a non-empty string")
+    if len(content) > MESSAGE_CONTENT_LIMIT:
+        raise ValueError(
+            f"message content exceeds Discord's {MESSAGE_CONTENT_LIMIT}-character "
+            f"limit ({len(content)} chars)"
+        )
+    return content
+
 _STATUS_HINTS = {
     401: "bot token rejected; verify DISCORD_BOT_TOKEN (docs/DISCORD_BOT_SETUP.md §1 Application Basics)",
     403: (
@@ -437,10 +451,29 @@ class DiscordClient:
         return self.request("DELETE", f"/channels/{channel_id}")
 
     def create_message(self, channel_id: str, content: str) -> dict[str, Any]:
-        if not content:
-            raise ValueError("message content must be non-empty")
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        content = _validate_message_content(content)
         return self.request(
             "POST", f"/channels/{channel_id}/messages", payload={"content": content}
+        )
+
+    def edit_message(
+        self, channel_id: str, message_id: str, content: str
+    ) -> dict[str, Any]:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        message_id = _require_nonempty_str(message_id, "message_id")
+        content = _validate_message_content(content)
+        return self.request(
+            "PATCH",
+            f"/channels/{channel_id}/messages/{message_id}",
+            payload={"content": content},
+        )
+
+    def delete_message(self, channel_id: str, message_id: str) -> None:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        message_id = _require_nonempty_str(message_id, "message_id")
+        return self.request(
+            "DELETE", f"/channels/{channel_id}/messages/{message_id}"
         )
 
     def pin_message(self, channel_id: str, message_id: str) -> None:

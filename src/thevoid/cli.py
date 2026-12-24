@@ -42,6 +42,13 @@ from thevoid.config import ConfigError, credentials_path, resolve_manifest_path
 from thevoid.discord_client import DiscordAPIError, DiscordClient
 from thevoid.doctor import DoctorReport, credential_check, format_report, run_doctor
 from thevoid.gateway import GatewayClient, GatewayError
+from thevoid.messages import (
+    MessageError,
+    delete_managed_messages,
+    list_channel_messages,
+    publish_managed_message,
+    render_message,
+)
 from thevoid.slash_commands import (
     SlashCommandError,
     register_slash_command_handlers,
@@ -169,6 +176,79 @@ def build_parser() -> argparse.ArgumentParser:
     channel_delete.add_argument("--confirm", action="store_true")
     channel_delete.add_argument("--dry-run", action="store_true")
     channel_delete.add_argument("--json", action="store_true", dest="json_output")
+
+    messages_parser = subparsers.add_parser(
+        "messages", help="render, publish, list or safely delete guided messages"
+    )
+    messages_sub = messages_parser.add_subparsers(dest="messages_action")
+
+    def add_message_template_args(action_parser: argparse.ArgumentParser) -> None:
+        action_parser.add_argument("--type", dest="message_type", required=True)
+        action_parser.add_argument("--locale", default=None)
+        action_parser.add_argument("--server-name", default=None)
+        action_parser.add_argument("--intro", default=None)
+        action_parser.add_argument(
+            "--rank",
+            dest="ranks",
+            action="append",
+            default=None,
+            help="rank summary line (repeatable)",
+        )
+        action_parser.add_argument("--area", default=None)
+        action_parser.add_argument("--purpose", default=None)
+        action_parser.add_argument("--title", default=None)
+        action_parser.add_argument(
+            "--body", "--text", "--message", dest="body", default=None
+        )
+
+    messages_render = messages_sub.add_parser(
+        "render", help="render a localized guided message template"
+    )
+    add_message_template_args(messages_render)
+    messages_render.add_argument("--json", action="store_true", dest="json_output")
+
+    messages_publish = messages_sub.add_parser(
+        "publish", help="publish a guided message or update it in place by message ID"
+    )
+    add_message_template_args(messages_publish)
+    messages_publish.add_argument(
+        "--channel", "--channel-id", dest="channel_id", required=True
+    )
+    messages_publish.add_argument(
+        "--message-id", "--id", dest="message_id", default=None
+    )
+    messages_publish.add_argument("--dry-run", action="store_true")
+    messages_publish.add_argument("--json", action="store_true", dest="json_output")
+
+    messages_list = messages_sub.add_parser(
+        "list", help="list recent messages in a channel with their IDs"
+    )
+    messages_list.add_argument(
+        "--channel", "--channel-id", dest="channel_id", required=True
+    )
+    messages_list.add_argument("--limit", type=int, default=100)
+    messages_list.add_argument("--after", default=None)
+    messages_list.add_argument("--json", action="store_true", dest="json_output")
+
+    messages_delete = messages_sub.add_parser(
+        "delete",
+        help="delete explicit message IDs with --confirm or preview with --dry-run",
+    )
+    messages_delete.add_argument(
+        "--channel", "--channel-id", dest="channel_id", required=True
+    )
+    messages_delete.add_argument(
+        "--message-id",
+        "--id",
+        "--ids",
+        dest="message_ids",
+        action="append",
+        default=[],
+        help="explicit message ID to delete (repeatable or comma-separated)",
+    )
+    messages_delete.add_argument("--confirm", action="store_true")
+    messages_delete.add_argument("--dry-run", action="store_true")
+    messages_delete.add_argument("--json", action="store_true", dest="json_output")
 
     access_parser = subparsers.add_parser("access", help="grant or revoke nominal visibility access")
     access_sub = access_parser.add_subparsers(dest="access_action")
@@ -465,6 +545,129 @@ def _handle_channel(args: argparse.Namespace) -> int:
     )
 
 
+def _handle_messages(args: argparse.Namespace) -> int:
+    action = args.messages_action
+    if action not in ("render", "publish", "list", "delete"):
+        raise ConfigError(
+            "messages requires an action: render, publish, list or delete"
+        )
+    if action == "render":
+        locale = args.locale
+        if locale is None:
+            manifest = optional_manifest(args.manifest)
+            locale = manifest.locale if manifest is not None else "en"
+        content = render_message(
+            args.message_type,
+            locale,
+            server_name=args.server_name,
+            intro=args.intro,
+            ranks=args.ranks,
+            area=args.area,
+            purpose=args.purpose,
+            title=args.title,
+            body=args.body,
+        )
+        if args.json_output:
+            payload = {
+                "type": args.message_type,
+                "locale": locale,
+                "content": content,
+            }
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(content)
+        return 0
+    if action == "publish":
+        manifest, _, client = _api_client(args.manifest)
+        result = publish_managed_message(
+            client,
+            manifest,
+            channel_id=args.channel_id,
+            message_type=args.message_type,
+            locale=args.locale,
+            message_id=args.message_id,
+            dry_run=args.dry_run,
+            server_name=args.server_name,
+            intro=args.intro,
+            ranks=args.ranks,
+            area=args.area,
+            purpose=args.purpose,
+            title=args.title,
+            body=args.body,
+        )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            prefix = (
+                "would update"
+                if result["action"] == "would_update"
+                else "would publish"
+                if result["action"] == "would_publish"
+                else "updated"
+                if result["action"] == "updated"
+                else "published"
+            )
+            target = (
+                f"message {result['message_id']}"
+                if result["message_id"] is not None
+                else "message"
+            )
+            print(
+                f"{prefix} {target} in channel {result['channel_id']} "
+                f"({result['message_type']}/{result['locale']})"
+            )
+            if result["dry_run"]:
+                print(result["content"])
+        return 0
+    if action == "list":
+        manifest, _, client = _api_client(args.manifest)
+        result = list_channel_messages(
+            client,
+            manifest,
+            channel_id=args.channel_id,
+            limit=args.limit,
+            after=args.after,
+        )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            if not result["messages"]:
+                print(f"no messages found in channel {result['channel_id']}")
+            for message in result["messages"]:
+                preview = " ".join(message["content"].split())
+                if len(preview) > 80:
+                    preview = preview[:77] + "..."
+                print(
+                    f"{message['id']} {message.get('timestamp') or ''} "
+                    f"{preview}".rstrip()
+                )
+        return 0
+    manifest, _, client = _api_client(args.manifest)
+    result = delete_managed_messages(
+        client,
+        manifest,
+        channel_id=args.channel_id,
+        message_ids=_split_ids(args.message_ids),
+        confirm=args.confirm,
+        dry_run=args.dry_run,
+    )
+    if args.json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        if result["dry_run"]:
+            print(
+                f"would delete {len(result['would_delete'])} message(s) from "
+                f"channel {result['channel_id']}: "
+                f"{', '.join(result['would_delete'])}"
+            )
+        else:
+            print(
+                f"deleted {len(result['deleted'])} message(s) from channel "
+                f"{result['channel_id']}: {', '.join(result['deleted'])}"
+            )
+    return 0
+
+
 def _handle_access(args: argparse.Namespace) -> int:
     if args.access_action not in ("grant", "revoke"):
         raise ConfigError("access requires an action: grant or revoke")
@@ -744,6 +947,9 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "channel":
         return _handle_channel(args)
 
+    if args.command == "messages":
+        return _handle_messages(args)
+
     if args.command == "access":
         return _handle_access(args)
 
@@ -782,6 +988,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         ConfigError,
         ChannelError,
+        MessageError,
         DiscordAPIError,
         GatewayError,
         SlashCommandError,
