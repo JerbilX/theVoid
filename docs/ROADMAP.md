@@ -30,42 +30,46 @@ El objetivo final es que el bot administre la estructura del servidor **a favor 
 - **Resultado:** base operativa segura y verificada para administrar servidores desde la Sala de Control antes de exponer comandos a jugadores.
 
 ### `v0.2.0` — Interacción en Vivo y Salas de Rol Bajo Demanda
-- **Estado:** Pendiente de diseño (`ADR-0004`).
+- **Estado:** Implementado en `dev` (pendiente de promoción a `main` y tag `v0.2.0`).
 - **Alcance:**
-  - Definición arquitectónica del runtime de **Slash Commands** (HTTP Interactions Endpoint vs. proceso Gateway ligero, scope `applications.commands`).
-  - Comandos de jugador para crear canales de rol automáticamente dentro de una categoría (`/create` o `/new`) e invitar jugadores por nombre (`/invite`).
+  - Definición arquitectónica del runtime de **Slash Commands** (`ADR-0004`, daemon Gateway ligero, `enabled_commands` fail-closed, scope `applications.commands`).
+  - Comandos de jugador para crear canales de rol automáticamente dentro de una categoría (`/create`) e invitar jugadores por nombre (`/invite`).
   - Plantillas de canales `[IC]` temáticos para guiar la conversación y reforzar la separación intuitiva `[IC]` / `[OOC]`.
+  - Dockerfile portable y documentación de despliegue del daemon (`docs/DAEMON_SETUP.md`).
 - **Resultado:** los jugadores crean y comparten sus propios ambientes de rol sin intervención manual de un administrador.
 
-### `v0.3.0` — Rango de Guild, Visibilidad y Mensajería Guiada
-- **Estado:** Pendiente de desglose.
+### `v0.3.0` — Reestructuración Base, Rangos de Guild y Mensajería Guiada
+- **Estado:** Planificado (Issues creadas en el milestone `v0.3.0`).
 - **Alcance:**
-  - Gestión de visibilidad de áreas y canales vinculada directamente al rango en la guild reflejado en los roles de Discord.
-  - Administración desde el bot de los mensajes visibles para cada jugador (bienvenida, guías de área, avisos contextuales).
-  - Flujos simplificados de registro para eventos sociales y `[IC]` con opciones mínimas.
-- **Resultado:** cada jugador ve únicamente lo que corresponde a su rango y recibe instrucciones claras sin ruido.
+  - Corrección de `theVoid doctor` para resolver el miembro del bot mediante `bot_user_id`.
+  - Contrato arquitectónico `ADR-0005`: separación de administración (`Admin` único del dueño + bot sin `Administrator`) vs. rangos IC, visibilidad explícita por rango, mensajería guiada y resguardo de configuraciones no secretas en un repo privado externo (`theVoid-config`, cero secretos en git).
+  - Gestión de roles de rango y matriz de visibilidad en categorías y canales (con `-VIEW` explícito a `@everyone` y auto-inyección del overwrite del bot).
+  - Operaciones de reestructuración de canales sin pérdida de historial (renombrar, mover, solo lectura, copiar contenido y eliminar canales no usados).
+  - Mensajes guiados actualizables (`en`/`es`) y limpieza explícita/segura por ID de mensajes.
+  - *(Nota: el viejo ítem de "registro simple para eventos sociales e `[IC]`" queda **consolidado/movido a `v0.6.0`** para evitar duplicar flujos con Scheduled Events y RSVP directo.)*
+- **Resultado:** cada servidor puede ordenarse de forma segura y trazable, cada jugador ve solo lo que corresponde a su rango y recibe instrucciones claras sin ruido.
 
 ### `v0.4.0` — Espacio de Personaje y Diario Personal
-- **Estado:** Pendiente de desglose.
+- **Estado:** Pendiente de desglose *(revisar tras `v0.3.0` su convivencia con `#character-profiles` en `OOC`)*.
 - **Alcance:**
   - Asignación automática de un entorno propio para cada nuevo jugador donde mostrar y describir su personaje.
   - Diario de personaje integrado con control de visibilidad para compartirlo opcionalmente.
 - **Resultado:** onboarding completo de rol centrado en la identidad y evolución de cada personaje.
 
 ### `v0.5.0` — Sesiones Separadas y Logs Históricos
-- **Estado:** Pendiente de desglose.
+- **Estado:** Pendiente de desglose *(se apoya en la taxonomía `[IC]`/`[OOC]` definida en `v0.3.0`)*.
 - **Alcance:**
   - Creación y cierre cómodo de sesiones independientes (por fecha, día o escena) evitando mezclar sesiones distintas en un mismo canal (ej. Lunes vs. Miércoles).
   - Logs `[IC]` separados y archivados por sesión en el mirror para consulta histórica limpia.
 - **Resultado:** archivo ordenado de campañas y escenas sin saturar los canales activos.
 
-### `v0.6.0` — Gestión de Eventos y Anuncios a la Comunidad
-- **Estado:** Pendiente de desglose (diferido para análisis una vez completado el runtime de `v0.2.0`).
+### `v0.6.0` — Gestión de Eventos, Anuncios Automáticos y RSVP Directo
+- **Estado:** Pendiente de desglose *(consolida el antiguo ítem de registro simple de `v0.3.0`)*.
 - **Alcance:**
   - Soporte de **Discord Scheduled Events nativos**, permitiendo crear eventos tanto **manualmente desde Discord** como mediante **Slash Commands**.
-  - Listener de eventos en el Gateway para detectar nuevos eventos creados (independientemente del origen) y **publicar automáticamente un anuncio en un canal dedicado de eventos** invitando a la comunidad a unirse.
+  - Listener de eventos en el Gateway para detectar nuevos eventos creados (independientemente del origen) y **publicar automáticamente un anuncio en el canal dedicado `#events`** (solo lectura) con **RSVP directo** para marcar asistencia sin abrir la pestaña de Eventos de Discord.
   - Revisión de gobernanza *Least-Privilege* (`ADR-0001`): evaluar la incorporación de los permisos mínimos necesarios (`CREATE_EVENTS` / `MANAGE_EVENTS`) y la actualización de `doctor` / `invite-url`.
-- **Resultado:** mayor visibilidad y participación comunitaria en los eventos del servidor sin duplicar publicaciones manuales.
+- **Resultado:** un único flujo de eventos con mayor visibilidad y participación comunitaria sin duplicar publicaciones manuales.
 
 ---
 
