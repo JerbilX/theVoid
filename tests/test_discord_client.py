@@ -153,6 +153,17 @@ class DiscordClientTests(unittest.TestCase):
         payload = json.loads(sent.data.decode("utf-8"))
         self.assertEqual(payload["install_params"]["scopes"], ["bot", "applications.commands"])
 
+    def test_get_guild_member_uses_numeric_user_id_path(self):
+        opener = FakeUrlopen([FakeResponse({"nick": "theVoid"})])
+        client = DiscordClient("tok", urlopen=opener)
+        member = client.get_guild_member("g1", "bot1")
+        self.assertEqual(member["nick"], "theVoid")
+        sent = opener.requests[0]
+        self.assertEqual(sent.get_method(), "GET")
+        self.assertEqual(sent.full_url, "https://discord.com/api/v10/guilds/g1/members/bot1")
+        self.assertNotIn("/members/@me", sent.full_url)
+        self.assertFalse(hasattr(client, "get_current_member"))
+
 
 if __name__ == "__main__":
     unittest.main()

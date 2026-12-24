@@ -399,9 +399,6 @@ class DiscordClient:
     def get_guild_member(self, guild_id: str, user_id: str) -> dict[str, Any]:
         return self.request("GET", f"/guilds/{guild_id}/members/{user_id}")
 
-    def get_current_member(self, guild_id: str) -> dict[str, Any]:
-        return self.get_guild_member(guild_id, "@me")
-
     def modify_current_member(self, guild_id: str, nick: str) -> dict[str, Any]:
         if nick is None:
             raise ValueError("nick must be a string")

@@ -18,8 +18,8 @@ class FakeProfileClient:
         self.calls.append(("GET /applications/@me", None))
         return self.application
 
-    def get_current_member(self, guild_id):
-        self.calls.append((f"GET /guilds/{guild_id}/members/@me", None))
+    def get_guild_member(self, guild_id, user_id):
+        self.calls.append((f"GET /guilds/{guild_id}/members/{user_id}", None))
         return self.member
 
     def modify_current_user(self, username):
@@ -56,9 +56,40 @@ class BotProfileTests(unittest.TestCase):
             [
                 "GET /users/@me",
                 "GET /applications/@me",
-                "GET /guilds/guild1/members/@me",
+                "GET /guilds/guild1/members/bot1",
             ],
         )
+
+    def test_get_bot_profile_rejects_invalid_user_response(self):
+        client = FakeProfileClient()
+        client.user = ["not", "an", "object"]
+        with self.assertRaisesRegex(Exception, "GET /users/@me.*expected a JSON object") as ctx:
+            get_bot_profile(client, "guild1")
+        self.assertIn("list", str(ctx.exception))
+        self.assertEqual([call[0] for call in client.calls], ["GET /users/@me"])
+        self.assertFalse(any("/members/@me" in call[0] for call in client.calls))
+
+    def test_get_bot_profile_rejects_missing_or_empty_user_id(self):
+        for bad_user in ({"username": "thevoid_bot"}, {"id": ""}, {"id": "   "}, {"id": None}):
+            with self.subTest(user=bad_user):
+                client = FakeProfileClient()
+                client.user = bad_user
+                with self.assertRaisesRegex(
+                    Exception, "GET /users/@me.*missing or invalid 'id'"
+                ) as ctx:
+                    get_bot_profile(client, "guild1")
+                self.assertIn("guild1", str(ctx.exception))
+                self.assertEqual([call[0] for call in client.calls], ["GET /users/@me"])
+                self.assertFalse(any("/members/@me" in call[0] for call in client.calls))
+
+    def test_get_bot_profile_rejects_invalid_application_or_member_response(self):
+        for field, value in (("application", ["bad"]), ("member", ["bad"])):
+            with self.subTest(field=field):
+                client = FakeProfileClient()
+                setattr(client, field, value)
+                with self.assertRaisesRegex(Exception, "unexpected response shapes"):
+                    get_bot_profile(client, "guild1")
+                self.assertFalse(any("/members/@me" in call[0] for call in client.calls))
 
     def test_sync_bot_profile_patches_three_surfaces(self):
         client = FakeProfileClient()

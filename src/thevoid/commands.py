@@ -228,10 +228,30 @@ def invite_url_command(
 
 def get_bot_profile(client: Any, guild_id: str) -> dict[str, Any]:
     user = client.get_current_user()
+    if not isinstance(user, dict):
+        raise ConfigError(
+            "GET /users/@me returned unexpected response shape: expected a JSON object, "
+            f"got {type(user).__name__}"
+        )
+    raw_id = user.get("id")
+    bot_user_id = (
+        str(raw_id).strip()
+        if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool)
+        else ""
+    )
+    if not bot_user_id:
+        raise ConfigError(
+            f"GET /users/@me returned a missing or invalid 'id': {raw_id!r}; "
+            f"cannot resolve bot guild member in guild {guild_id}"
+        )
     application = client.get_current_application()
-    member = client.get_current_member(guild_id)
-    if not isinstance(user, dict) or not isinstance(application, dict) or not isinstance(member, dict):
-        raise ConfigError("Discord profile endpoints returned unexpected response shapes")
+    member = client.get_guild_member(guild_id, bot_user_id)
+    if not isinstance(application, dict) or not isinstance(member, dict):
+        raise ConfigError(
+            "Discord profile endpoints returned unexpected response shapes: "
+            f"GET /applications/@me={type(application).__name__}, "
+            f"GET /guilds/{guild_id}/members/{bot_user_id}={type(member).__name__}"
+        )
     return {
         "username": user.get("username"),
         "application_name": application.get("name"),

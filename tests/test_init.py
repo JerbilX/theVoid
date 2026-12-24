@@ -58,9 +58,6 @@ class FakeBootstrapClient:
     def get_guild_roles(self, guild_id):
         return self.roles
 
-    def get_current_member(self, guild_id):
-        return self.member
-
     def get_guild_members(self, guild_id, *, limit=1000):
         return self.members
 
