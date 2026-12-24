@@ -58,13 +58,22 @@ class FakeDoctorClient:
                 "roles": [],
             },
         ]
+        self.current_user = {"id": "bot1", "username": "theVoidBot"}
         self.members_error = None
         self.app_error = None
+        self.current_user_error = None
+        self.calls = []
 
     def get_current_application(self):
         if self.app_error:
             raise self.app_error
         return self.application
+
+    def get_current_user(self):
+        self.calls.append(("get_current_user",))
+        if self.current_user_error:
+            raise self.current_user_error
+        return self.current_user
 
     def get_guild(self, guild_id):
         return self.guild
@@ -72,15 +81,15 @@ class FakeDoctorClient:
     def get_guild_roles(self, guild_id):
         return self.roles
 
-    def get_current_member(self, guild_id):
-        return self.member
-
     def get_guild_members(self, guild_id):
         if self.members_error:
             raise self.members_error
         return self.members
 
     def get_guild_member(self, guild_id, user_id):
+        self.calls.append(("get_guild_member", guild_id, user_id))
+        if user_id == self.member["user"]["id"]:
+            return self.member
         for member in self.members:
             if member["user"]["id"] == user_id:
                 return member
@@ -159,6 +168,22 @@ class DoctorPassTests(DoctorTestBase):
         self.fake.application["install_params"]["permissions"] = LEAST_PRIVILEGE
         report = self.run_report()
         self.assertTrue(self.by_name(report)["install_permissions"].passed)
+
+    def test_resolves_bot_user_id_then_fetches_guild_member_by_id(self):
+        self.fake.current_user = {"id": "bot-777", "username": "theVoidBot"}
+        self.fake.member = {
+            "user": {"id": "bot-777", "username": "theVoidBot"},
+            "roles": ["200"],
+        }
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        calls = self.fake.calls
+        self.assertIn(("get_current_user",), calls)
+        self.assertIn(("get_guild_member", "100", "bot-777"), calls)
+        self.assertLess(
+            calls.index(("get_current_user",)),
+            calls.index(("get_guild_member", "100", "bot-777")),
+        )
 
 
 class DoctorFailureTests(DoctorTestBase):
@@ -253,6 +278,38 @@ class DoctorFailureTests(DoctorTestBase):
         check = self.by_name(report)["application"]
         self.assertFalse(check.passed)
         self.assertIn("Application Basics", check.remediation)
+
+    def test_current_user_error_fails_loud_with_remediation(self):
+        self.fake.current_user_error = DiscordAPIError("Unauthorized", status=401)
+        report = self.run_report()
+        self.assertFalse(report.ok)
+        check = self.by_name(report)["bot_user"]
+        self.assertFalse(check.passed)
+        self.assertIn("GET /users/@me failed", check.detail)
+        self.assertIn("Application Basics", check.remediation)
+        self.assertNotIn("get_guild_member", [call[0] for call in self.fake.calls])
+
+    def test_current_user_non_object_fails_loud(self):
+        self.fake.current_user = []
+        report = self.run_report()
+        self.assertFalse(report.ok)
+        check = self.by_name(report)["bot_user"]
+        self.assertFalse(check.passed)
+        self.assertIn("GET /users/@me", check.detail)
+        self.assertIn("non-object", check.detail)
+        self.assertIn("Application Basics", check.remediation)
+        self.assertNotIn("get_guild_member", [call[0] for call in self.fake.calls])
+
+    def test_current_user_missing_id_fails_loud(self):
+        self.fake.current_user = {"username": "theVoidBot"}
+        report = self.run_report()
+        self.assertFalse(report.ok)
+        check = self.by_name(report)["bot_user"]
+        self.assertFalse(check.passed)
+        self.assertIn("GET /users/@me", check.detail)
+        self.assertIn("id", check.detail)
+        self.assertIn("Application Basics", check.remediation)
+        self.assertNotIn("get_guild_member", [call[0] for call in self.fake.calls])
 
     def test_insecure_env_mode_fails_without_touching_api(self):
         os.chmod(self.env_path, 0o644)

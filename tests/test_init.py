@@ -65,6 +65,8 @@ class FakeBootstrapClient:
         return self.members
 
     def get_guild_member(self, guild_id, user_id):
+        if user_id == self.member["user"]["id"]:
+            return self.member
         for member in self.members:
             if member["user"]["id"] == user_id:
                 return member
