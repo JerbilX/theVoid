@@ -93,7 +93,11 @@ def _bot_managed_role_ids(
         return set()
     member = get_member(guild_id, bot_user_id)
     if not isinstance(member, dict):
-        return set()
+        raise ChannelError(
+            f"GET /guilds/{guild_id}/members/{bot_user_id} returned "
+            f"{type(member).__name__}, expected an object while resolving bot-managed "
+            "roles without tags.bot_id"
+        )
     member_role_ids = {
         str(role_id).strip()
         for role_id in (member.get("roles") or [])

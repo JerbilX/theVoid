@@ -188,6 +188,17 @@ class RankRoleTests(unittest.TestCase):
             ensure_rank_roles(client, make_manifest({"officer": "888"}))
         self.assertEqual(client.modified_roles, [])
 
+    def test_bot_managed_role_fallback_raises_when_member_is_not_an_object(self):
+        class NonObjectMemberClient(FakeRoleClient):
+            def get_guild_member(self, guild_id, user_id):
+                return None
+
+        client = NonObjectMemberClient(
+            roles=[{"id": "888", "name": "theVoid", "permissions": "0", "managed": True}]
+        )
+        with self.assertRaisesRegex(ChannelError, "expected an object"):
+            list_rank_roles(client, make_manifest({"officer": "501"}))
+
     def test_ensure_rejects_duplicate_rank_role_id(self):
         client = FakeRoleClient(
             roles=[{"id": "501", "name": "officer", "permissions": "0"}]
@@ -413,6 +424,46 @@ class VisibilityOverwriteTests(unittest.TestCase):
             client, manifest, channel_id="chan1", rank_keys=["officer"]
         )
         self.assertTrue(after["ok"], after["issues"])
+
+    def test_cleanup_residual_removes_only_view_channel_and_preserves_other_bits(self):
+        overwrites = [
+            {
+                "id": "roleB",
+                "type": 0,
+                "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                "deny": str(MANAGE_MESSAGES),
+            },
+            {
+                "id": "roleC",
+                "type": 0,
+                "allow": str(VIEW_CHANNEL),
+                "deny": "0",
+            },
+            {
+                "id": "roleD",
+                "type": 0,
+                "allow": str(VIEW_CHANNEL),
+                "deny": str(SEND_MESSAGES),
+            },
+        ]
+        updated = apply_visibility_overwrites(
+            overwrites,
+            guild_id="guild1",
+            bot_user_id="bot1",
+            restricted=True,
+            rank_role_ids=["roleA"],
+            declared_rank_role_ids=["roleA", "roleB", "roleC", "roleD"],
+            cleanup_residual_overwrites=True,
+        )
+        role_b = overwrite_for(updated, "roleB", 0)
+        self.assertIsNotNone(role_b)
+        self.assertEqual(int(role_b["allow"]), SEND_MESSAGES)
+        self.assertEqual(int(role_b["deny"]), MANAGE_MESSAGES)
+        self.assertIsNone(overwrite_for(updated, "roleC", 0))
+        role_d = overwrite_for(updated, "roleD", 0)
+        self.assertIsNotNone(role_d)
+        self.assertEqual(int(role_d["allow"]), 0)
+        self.assertEqual(int(role_d["deny"]), SEND_MESSAGES)
 
     def test_channel_apply_and_audit_end_to_end(self):
         client = FakeRoleClient(
