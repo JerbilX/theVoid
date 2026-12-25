@@ -210,6 +210,12 @@ def register_subparsers(subparsers: Any) -> None:
     )
     roles_sub = roles_parser.add_subparsers(dest="roles_action")
     roles_list = roles_sub.add_parser("list", help="list rank roles and mapping status")
+    roles_list.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_roles",
+        help="list all guild roles sorted by descending position",
+    )
     roles_list.add_argument("--json", action="store_true", dest="json_output")
     roles_ensure = roles_sub.add_parser(
         "ensure", help="create or normalize rank roles with zero permissions"

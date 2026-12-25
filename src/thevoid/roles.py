@@ -115,6 +115,48 @@ def _declared_rank_role_ids(manifest: Manifest) -> list[str]:
     return role_ids
 
 
+def _int_or_zero(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def list_guild_roles(client: Any, manifest: Manifest) -> list[dict[str, Any]]:
+    guild_id = _require_manifest_guild_id(manifest)
+    roles = client.get_guild_roles(guild_id)
+    if not isinstance(roles, list):
+        raise ChannelError(
+            f"GET /guilds/{guild_id}/roles returned {type(roles).__name__}, expected a list"
+        )
+    entries: list[dict[str, Any]] = []
+    for role in roles:
+        if not isinstance(role, dict):
+            continue
+        role_id = str(role.get("id") or "").strip()
+        if not role_id:
+            continue
+        raw_tags = role.get("tags")
+        entries.append(
+            {
+                "id": role_id,
+                "name": str(role.get("name") or ""),
+                "position": _int_or_zero(role.get("position")),
+                "color": _int_or_zero(role.get("color")),
+                "hoist": bool(role.get("hoist", False)),
+                "mentionable": bool(role.get("mentionable", False)),
+                "managed": bool(role.get("managed", False)),
+                "permissions": str(role.get("permissions", "0")),
+                "tags": dict(raw_tags) if isinstance(raw_tags, dict) else {},
+                "is_everyone": role_id == guild_id,
+            }
+        )
+    entries.sort(key=lambda item: (-item["position"], item["name"].lower(), item["id"]))
+    return entries
+
+
 def list_rank_roles(client: Any, manifest: Manifest) -> list[dict[str, Any]]:
     guild_id = _require_manifest_guild_id(manifest)
     roles = client.get_guild_roles(guild_id)

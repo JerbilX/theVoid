@@ -609,6 +609,68 @@ class VisibilityCliTests(unittest.TestCase):
         self.assertEqual({entry["key"] for entry in listing["ranks"]}, {"initiate", "officer"})
         self.assertNotIn("very-secret-token", out)
 
+    def test_roles_list_all_without_configured_ranks_text_and_json(self):
+        self.write_manifest({})
+        self.write_env()
+        fake = FakeRoleClient(
+            roles=[
+                {
+                    "id": "guild1",
+                    "name": "@everyone",
+                    "position": 0,
+                    "color": 0,
+                    "permissions": "104324673",
+                    "managed": False,
+                },
+                {
+                    "id": "502",
+                    "name": "theVoid",
+                    "position": 5,
+                    "color": 0x112233,
+                    "permissions": "268435456",
+                    "managed": True,
+                    "tags": {"bot_id": "bot1"},
+                },
+                {
+                    "id": "501",
+                    "name": "Archivist",
+                    "position": 2,
+                    "color": 0xFF00AA,
+                    "permissions": "0",
+                    "managed": False,
+                },
+            ]
+        )
+
+        # Default behavior without --all is preserved.
+        code, out, err = self.run_cli(["roles", "list"], fake)
+        self.assertEqual(code, 0, err)
+        self.assertIn("no rank roles configured under 'ranks' in manifest", out)
+
+        # --all text mode lists all roles descending with managed and @everyone markers.
+        code, out, err = self.run_cli(["roles", "list", "--all"], fake)
+        self.assertEqual(code, 0, err)
+        lines = [line for line in out.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertIn("role_id=502", lines[0])
+        self.assertIn("managed", lines[0])
+        self.assertIn("color=#112233", lines[0])
+        self.assertIn("role_id=501", lines[1])
+        self.assertIn("role_id=guild1", lines[2])
+        self.assertIn("@everyone", lines[2])
+        self.assertNotIn("very-secret-token", out)
+
+        # --all --json mode returns structured sorted roles.
+        code, out, err = self.run_cli(["roles", "list", "--all", "--json"], fake)
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["guild_id"], "guild1")
+        self.assertEqual([r["id"] for r in payload["roles"]], ["502", "501", "guild1"])
+        self.assertTrue(payload["roles"][0]["managed"])
+        self.assertFalse(payload["roles"][0]["is_everyone"])
+        self.assertTrue(payload["roles"][2]["is_everyone"])
+        self.assertNotIn("very-secret-token", out)
+
     def test_visibility_apply_dry_run_json_and_audit_exit_codes(self):
         self.write_manifest({"officer": "501"})
         self.write_env()
