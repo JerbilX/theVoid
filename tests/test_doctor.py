@@ -360,6 +360,53 @@ class DoctorCliTests(DoctorTestBase):
         self.assertIn("0600", output)
         self.assertNotIn("doctor-secret-token", output)
 
+    def test_cli_doctor_json_pass(self):
+        with mock.patch("thevoid.cli.DiscordClient", return_value=self.fake):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["doctor", "--json"])
+        self.assertEqual(code, 0)
+        raw = out.getvalue()
+        self.assertNotIn("doctor-secret-token", raw)
+        payload = json.loads(raw)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["passed"], payload["total"])
+        self.assertGreater(payload["total"], 0)
+        for check in payload["checks"]:
+            self.assertEqual(set(check.keys()), {"name", "status", "detail"})
+            self.assertEqual(check["status"], "PASS")
+
+    def test_cli_doctor_json_fail_preflight_and_api(self):
+        os.chmod(self.env_path, 0o644)
+        with mock.patch("thevoid.cli.DiscordClient", side_effect=AssertionError("no network")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["doctor", "--json"])
+        self.assertEqual(code, 1)
+        raw = out.getvalue()
+        self.assertNotIn("doctor-secret-token", raw)
+        payload = json.loads(raw)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["passed"], 0)
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["checks"][0]["name"], "credentials")
+        self.assertEqual(payload["checks"][0]["status"], "FAIL")
+
+        os.chmod(self.env_path, 0o600)
+        self.fake.application["bot_public"] = True
+        with mock.patch("thevoid.cli.DiscordClient", return_value=self.fake):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["doctor", "--json"])
+        self.assertEqual(code, 1)
+        raw = out.getvalue()
+        self.assertNotIn("doctor-secret-token", raw)
+        payload = json.loads(raw)
+        self.assertFalse(payload["ok"])
+        self.assertLess(payload["passed"], payload["total"])
+        by_name = {check["name"]: check for check in payload["checks"]}
+        self.assertEqual(by_name["bot_public"]["status"], "FAIL")
+
 
 if __name__ == "__main__":
     unittest.main()

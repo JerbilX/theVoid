@@ -18,7 +18,10 @@ def register_subparsers(subparsers: Any) -> None:
     invite_parser.add_argument("--sync-install-params", action="store_true")
     invite_parser.add_argument("--client-id", default=None)
 
-    subparsers.add_parser("doctor", help="audit Developer Portal, permissions, hierarchy and 0600 credentials")
+    doctor_parser = subparsers.add_parser(
+        "doctor", help="audit Developer Portal, permissions, hierarchy and 0600 credentials"
+    )
+    doctor_parser.add_argument("--json", action="store_true", dest="json_output")
 
     profile_parser = subparsers.add_parser(
         "bot-profile", help="query or synchronize username, application name and guild nick"

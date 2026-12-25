@@ -529,6 +529,25 @@ def run_doctor(
     return report
 
 
+def report_to_dict(report: DoctorReport) -> dict[str, Any]:
+    checks = [
+        {
+            "name": check.name,
+            "status": "PASS" if check.passed else "FAIL",
+            "detail": check.detail,
+        }
+        for check in report.checks
+    ]
+    passed = sum(1 for check in report.checks if check.passed)
+    total = len(report.checks)
+    return {
+        "checks": checks,
+        "passed": passed,
+        "total": total,
+        "ok": report.ok,
+    }
+
+
 def format_report(report: DoctorReport) -> str:
     lines: list[str] = []
     for check in report.checks:
