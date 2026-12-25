@@ -40,7 +40,13 @@ from thevoid.commands import (
 )
 from thevoid.config import ConfigError, credentials_path, resolve_manifest_path
 from thevoid.discord_client import DiscordAPIError, DiscordClient
-from thevoid.doctor import DoctorReport, credential_check, format_report, run_doctor
+from thevoid.doctor import (
+    DoctorReport,
+    credential_check,
+    format_report,
+    report_to_dict,
+    run_doctor,
+)
 from thevoid.gateway import GatewayClient, GatewayError
 from thevoid.messages import (
     MessageError,
@@ -102,19 +108,25 @@ def _handle_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
-def _handle_doctor(manifest_path: str | None) -> int:
+def _handle_doctor(manifest_path: str | None, *, json_output: bool = False) -> int:
     manifest = require_manifest(manifest_path)
     cred_path = credentials_path(manifest.slug)
     preflight = DoctorReport()
     check = credential_check(cred_path)
     preflight.checks.append(check)
     if not check.passed:
-        print(format_report(preflight))
+        if json_output:
+            print(json.dumps(report_to_dict(preflight), indent=2, sort_keys=True))
+        else:
+            print(format_report(preflight))
         return 1
     credentials = require_credentials(manifest)
     client = DiscordClient(credentials.bot_token)
     report = run_doctor(manifest, credentials, client)
-    print(format_report(report))
+    if json_output:
+        print(json.dumps(report_to_dict(report), indent=2, sort_keys=True))
+    else:
+        print(format_report(report))
     return 0 if report.ok else 1
 
 
@@ -486,7 +498,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "doctor":
-        return _handle_doctor(args.manifest)
+        return _handle_doctor(args.manifest, json_output=args.json_output)
 
     if args.command == "bot-profile":
         manifest, _, client = _api_client(args.manifest)
