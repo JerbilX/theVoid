@@ -8,6 +8,12 @@ def register_subparsers(subparsers: Any) -> None:
     status_parser = subparsers.add_parser("status", help="report manifest, credentials and mirror status")
     status_parser.add_argument("--json", action="store_true", dest="json_output")
 
+    snapshot_parser = subparsers.add_parser(
+        "snapshot", help="export a read-only structural snapshot (guild, roles, channels)"
+    )
+    snapshot_parser.add_argument("--output", default=None, help="write snapshot JSON to this file path")
+    snapshot_parser.add_argument("--json", action="store_true", dest="json_output")
+
     invite_parser = subparsers.add_parser("invite-url", help="print the Least-Privilege OAuth2 invite URL")
     invite_parser.add_argument("--sync-install-params", action="store_true")
     invite_parser.add_argument("--client-id", default=None)

@@ -54,6 +54,7 @@ from thevoid.slash_commands import (
     register_slash_command_handlers,
     sync_guild_commands,
 )
+from thevoid.snapshot import build_snapshot, write_snapshot
 from thevoid.sync import SyncError, mirror_sync, run_sync
 from thevoid.cli_handlers import _handle_channel, _split_ids
 from thevoid.cli_parser import register_subparsers
@@ -79,6 +80,26 @@ def _api_client(manifest_path: str | None) -> tuple[Any, Any, DiscordClient]:
     manifest = require_manifest(manifest_path)
     credentials = require_credentials(manifest)
     return manifest, credentials, DiscordClient(credentials.bot_token)
+
+
+def _handle_snapshot(args: argparse.Namespace) -> int:
+    manifest, _, client = _api_client(args.manifest)
+    snapshot = build_snapshot(client, manifest)
+    rendered = json.dumps(snapshot, indent=2, sort_keys=True)
+    if args.output:
+        path = write_snapshot(snapshot, args.output)
+        if args.json_output:
+            print(rendered)
+        else:
+            print(
+                f"snapshot written to {path} "
+                f"(guild={snapshot['guild']['id']}, "
+                f"roles={len(snapshot['roles'])}, "
+                f"channels={len(snapshot['channels'])})"
+            )
+        return 0
+    print(rendered)
+    return 0
 
 
 def _handle_doctor(manifest_path: str | None) -> int:
@@ -450,6 +471,9 @@ def _dispatch(args: argparse.Namespace) -> int:
         else:
             print(render_status(status))
         return 0
+
+    if args.command == "snapshot":
+        return _handle_snapshot(args)
 
     if args.command == "invite-url":
         manifest = optional_manifest(args.manifest)
