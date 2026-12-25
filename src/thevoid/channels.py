@@ -69,6 +69,7 @@ from thevoid.roles import (
     _role_tags_bot_id,
     _validate_rank_role_permissions,
     ensure_rank_roles,
+    list_guild_roles,
     list_rank_roles,
 )
 from thevoid.visibility import (
@@ -108,6 +109,7 @@ __all__ = [
     "ensure_bot_overwrite",
     "ensure_rank_roles",
     "grant_access",
+    "list_guild_roles",
     "list_ic_templates",
     "list_rank_roles",
     "mark_managed_channel",

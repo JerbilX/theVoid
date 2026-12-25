@@ -18,6 +18,7 @@ from thevoid.channels import (
     delete_managed_channel,
     ensure_rank_roles,
     grant_access,
+    list_guild_roles,
     list_rank_roles,
     mark_managed_channel,
     move_managed_channel,
@@ -272,6 +273,27 @@ def _handle_roles(args: argparse.Namespace) -> int:
         raise ConfigError("roles requires an action: list or ensure")
     manifest, _, client = _api_client(args.manifest)
     if args.roles_action == "list":
+        if args.all_roles:
+            roles = list_guild_roles(client, manifest)
+            payload = {"guild_id": manifest.guild_id, "roles": roles}
+            if args.json_output:
+                print(json.dumps(payload, indent=2, sort_keys=True))
+            else:
+                if not roles:
+                    print(f"no roles found in guild {manifest.guild_id}")
+                for role in roles:
+                    flags = []
+                    if role["is_everyone"]:
+                        flags.append("@everyone")
+                    if role["managed"]:
+                        flags.append("managed")
+                    flag_suffix = f" [{', '.join(flags)}]" if flags else ""
+                    print(
+                        f"pos={role['position']} role_id={role['id']} "
+                        f"name={role['name']!r} permissions={role['permissions']} "
+                        f"color=#{role['color']:06x}{flag_suffix}"
+                    )
+            return 0
         entries = list_rank_roles(client, manifest)
         payload = {"guild_id": manifest.guild_id, "ranks": entries}
         if args.json_output:
