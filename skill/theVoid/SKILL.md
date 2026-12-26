@@ -36,7 +36,7 @@ Operate multiple Roleplay Discord servers over **Discord REST API v10** with str
    `init` writes `.thevoid.json` (no secrets), ensures `~/.config/thevoid/<slug>.env` (`0600`), creates/clones `rp-mirror--<slug>` on `main` (`--public` by default), and runs `doctor` + `bot-profile`.
 5. **Gate on `doctor` and Portal Setup:**
    If `theVoid doctor` reports missing Developer Portal settings (`bot_public`, `Message Content Intent`, `Server Members Intent`, `install_params` with `scopes: ["bot", "applications.commands"]`) or role hierarchy/permissions issues:
-   - Run `theVoid invite-url` (prints the Least-Privilege OAuth2 URL, `292393413648`, including `applications.commands` to avoid future re-authorization for `v0.2.0` Slash Commands).
+   - Run `theVoid invite-url` (prints the Least-Privilege OAuth2 URL, `2815042160552976`, including `applications.commands` to avoid future re-authorization for `v0.2.0` Slash Commands).
    - Guide the user step by step using `docs/DISCORD_BOT_SETUP.md`.
    - Re-run `theVoid doctor` before retiring any human `Administrator` role.
 

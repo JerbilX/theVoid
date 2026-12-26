@@ -35,10 +35,13 @@ Under **OAuth2 -> URL Generator** / **Installation -> Default Install Settings**
   - Send Messages
   - Send Messages in Threads
   - Embed Links
+  - Attach Files
   - Read Message History
   - Change Nickname
+  - Send Polls
+  - Pin Messages
 
-Equivalent permission integer: `292393413648` (computed from named constants in code; see ADR-0001). Do **not** grant `Administrator`.
+Equivalent permission integer: `2815042160552976` (computed from named constants in code; see ADR-0001). Do **not** grant `Administrator`.
 
 Save the Default Install Settings so future installs use this contract.
 
