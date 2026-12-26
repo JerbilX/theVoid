@@ -591,7 +591,7 @@ class VisibilityCliTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_roles_ensure_json_and_roles_list_json(self):
-        self.write_manifest({"initiate": "", "officer": "501"})
+        manifest_path = self.write_manifest({"initiate": "", "officer": "501"})
         self.write_env()
         fake = FakeRoleClient(
             roles=[{"id": "501", "name": "officer", "permissions": "0"}]
@@ -603,11 +603,58 @@ class VisibilityCliTests(unittest.TestCase):
         self.assertEqual(len(payload["created"]), 1)
         self.assertNotIn("very-secret-token", out)
 
+        persisted = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["ranks"], payload["ranks"])
+        self.assertEqual(list(persisted["ranks"].keys()), ["initiate", "officer"])
+        self.assertNotIn("very-secret-token", json.dumps(persisted))
+
         code, out, err = self.run_cli(["roles", "list", "--json"], fake)
         self.assertEqual(code, 0, err)
         listing = json.loads(out)
         self.assertEqual({entry["key"] for entry in listing["ranks"]}, {"initiate", "officer"})
         self.assertNotIn("very-secret-token", out)
+
+    def test_roles_ensure_persists_atomically_and_skips_dry_run(self):
+        manifest_path = self.write_manifest({"initiate": "", "officer": "501"})
+        self.write_env()
+        original_text = manifest_path.read_text(encoding="utf-8")
+        fake = FakeRoleClient(
+            roles=[{"id": "501", "name": "officer", "permissions": "0"}]
+        )
+        code, out, err = self.run_cli(["roles", "ensure", "--dry-run", "--json"], fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), original_text)
+
+        code, out, err = self.run_cli(["roles", "ensure", "--json"], fake)
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        updated_text = manifest_path.read_text(encoding="utf-8")
+        persisted = json.loads(updated_text)
+        self.assertEqual(persisted["ranks"], {"initiate": "900", "officer": "501"})
+        self.assertEqual(list(persisted["ranks"].keys()), ["initiate", "officer"])
+        self.assertEqual(persisted["guild_id"], "guild1")
+
+        second_fake = FakeRoleClient(roles=fake.roles)
+        code, out, err = self.run_cli(["roles", "ensure", "--json"], second_fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["ranks"], payload["ranks"])
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), updated_text)
+
+        code, out, err = self.run_cli(
+            [
+                "visibility",
+                "apply",
+                "--channel",
+                "chan1",
+                "--rank",
+                "initiate",
+                "--dry-run",
+                "--json",
+            ],
+            second_fake,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["channels"][0]["rank_role_ids"], ["900"])
 
     def test_roles_list_all_without_configured_ranks_text_and_json(self):
         self.write_manifest({})

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -376,6 +377,82 @@ def inspect_credentials(path: str | Path) -> dict[str, Any]:
 
     info["valid"] = True
     return info
+
+
+def persist_manifest_ranks(
+    manifest: Manifest, resolved_ranks: Mapping[str, str | None]
+) -> bool:
+    manifest_path = Path(manifest.path)
+    if not manifest_path.exists():
+        raise ConfigError(f"manifest not found: {manifest_path}")
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"manifest {manifest_path} is not valid JSON: {exc}") from exc
+    except OSError as exc:
+        raise ConfigError(f"manifest {manifest_path} could not be read: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"manifest {manifest_path} must contain a JSON object")
+    secret_keys = _find_secret_keys(raw)
+    if secret_keys:
+        raise ConfigError(
+            f"manifest {manifest_path} must not contain secrets; offending fields: "
+            f"{', '.join(secret_keys)}. Store secrets in {config_dir()}/<slug>.env (0600)."
+        )
+    existing_ranks = raw.get("ranks")
+    if existing_ranks is None:
+        updated_ranks: dict[str, str] = {}
+    elif isinstance(existing_ranks, dict):
+        updated_ranks = dict(existing_ranks)
+    else:
+        raise ConfigError(
+            f"manifest {manifest_path} field 'ranks' must be an object mapping rank keys "
+            f"to Discord role IDs, got {type(existing_ranks).__name__}"
+        )
+    changed = False
+    for key, role_id in resolved_ranks.items():
+        if role_id is None:
+            continue
+        role_text = str(role_id).strip()
+        if not role_text:
+            continue
+        if not _SNOWFLAKE_RE.match(role_text):
+            raise ConfigError(
+                f"resolved role ID for rank {key!r} must be a Discord snowflake, "
+                f"got {role_id!r}"
+            )
+        if updated_ranks.get(key) != role_text:
+            updated_ranks[key] = role_text
+            changed = True
+    if not changed:
+        return False
+    raw["ranks"] = updated_ranks
+    serialized = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=manifest_path.parent,
+            prefix=f".{manifest_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, manifest_path)
+        tmp_path = None
+    except OSError as exc:
+        raise ConfigError(f"manifest {manifest_path} could not be updated: {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return True
 
 
 def inspect_mirror(path: Path, visibility: str) -> dict[str, Any]:
