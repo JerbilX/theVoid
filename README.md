@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/thevoid-logo-512.png" alt="theVoid logo" width="160" />
+</p>
+
 # theVoid
 
 Reusable CLI and Antigravity Skill (Ecosystem **Executors** layer) to operate multiple Roleplay Discord servers as a **Control Room** over **Discord REST API v10**, with an optional lightweight Gateway v10 daemon (`theVoid daemon`) for live Slash Commands and server events.
