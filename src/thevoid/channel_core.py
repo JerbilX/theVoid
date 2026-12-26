@@ -18,7 +18,7 @@ from thevoid.permissions import (
 TAG_IC = "[IC]"
 TAG_OOC = "[OOC]"
 MARK_TAGS = {"ic": TAG_IC, "ooc": TAG_OOC}
-CHANNEL_TYPES = {"text": 0, "voice": 2, "category": 4}
+CHANNEL_TYPES = {"text": 0, "voice": 2, "category": 4, "forum": 15}
 CREATE_PUBLIC_THREADS = 1 << 35
 CREATE_PRIVATE_THREADS = 1 << 36
 READ_ONLY_DENY = (
@@ -493,7 +493,7 @@ def _channel_type(channel: dict[str, Any], channel_id: str) -> int:
 
 
 def _detect_channel_mark(channel: dict[str, Any], channel_type: int) -> str | None:
-    if channel_type == CHANNEL_TYPES["text"]:
+    if channel_type in (CHANNEL_TYPES["text"], CHANNEL_TYPES["forum"]):
         return parse_topic_mark(channel.get("topic"))
     if channel_type in (CHANNEL_TYPES["category"], CHANNEL_TYPES["voice"]):
         name = str(channel.get("name") or "")
