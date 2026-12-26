@@ -39,7 +39,12 @@ from thevoid.commands import (
     require_manifest,
     sync_bot_profile,
 )
-from thevoid.config import ConfigError, credentials_path, resolve_manifest_path
+from thevoid.config import (
+    ConfigError,
+    credentials_path,
+    persist_manifest_ranks,
+    resolve_manifest_path,
+)
 from thevoid.discord_client import DiscordAPIError, DiscordClient
 from thevoid.doctor import (
     DoctorReport,
@@ -311,6 +316,8 @@ def _handle_roles(args: argparse.Namespace) -> int:
                 print(line)
         return 0
     result = ensure_rank_roles(client, manifest, dry_run=args.dry_run)
+    if not args.dry_run:
+        persist_manifest_ranks(manifest, result["ranks"])
     if args.json_output:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
