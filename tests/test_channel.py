@@ -829,6 +829,89 @@ class ChannelRenameMoveTests(unittest.TestCase):
             )
         self.assertEqual(client.modified, [])
 
+    def test_rename_and_move_forum_channel_preserves_topic_mark_and_skips_pinned_notice(self):
+        client = FakeLifecycleClient(
+            channels={
+                "forum1": {
+                    "id": "forum1",
+                    "guild_id": "guild1",
+                    "type": 15,
+                    "name": "artwork",
+                    "topic": "[IC] fan art and sketches",
+                    "parent_id": "cat1",
+                    "position": 1,
+                    "permission_overwrites": [],
+                },
+                "cat2": {
+                    "id": "cat2",
+                    "guild_id": "guild1",
+                    "type": 4,
+                    "name": "[OOC] Archive",
+                    "permission_overwrites": [],
+                },
+            }
+        )
+        preview = move_managed_channel(
+            client,
+            make_manifest(),
+            channel_id="forum1",
+            category_id="cat2",
+            position=3,
+            mark="ooc",
+            dry_run=True,
+        )
+        self.assertTrue(preview["dry_run"])
+        self.assertTrue(preview["changed"])
+        self.assertFalse(preview["applied"])
+        self.assertFalse(preview["pinned_notice_updated"])
+        self.assertEqual(client.modified, [])
+
+        result = rename_managed_channel(
+            client,
+            make_manifest(),
+            channel_id="forum1",
+            name="gallery",
+            mark="ooc",
+            category_id="cat2",
+            position=3,
+        )
+        self.assertTrue(result["applied"])
+        self.assertEqual(result["mark"], "ooc")
+        self.assertEqual(result["name"], "gallery")
+        self.assertFalse(result["pinned_notice_updated"])
+        self.assertEqual(client.messages, [])
+        self.assertEqual(client.pinned, [])
+        self.assertEqual(client.unpinned, [])
+        _, payload = client.modified[0]
+        self.assertEqual(payload["name"], "gallery")
+        self.assertEqual(payload["topic"], "[OOC] fan art and sketches")
+        self.assertEqual(payload["parent_id"], "cat2")
+        self.assertEqual(payload["position"], 3)
+        self.assertIsNotNone(overwrite_for(payload["permission_overwrites"], "bot1", 1))
+
+    def test_read_only_supports_forum_channel(self):
+        client = FakeLifecycleClient(
+            channels={
+                "forum1": {
+                    "id": "forum1",
+                    "guild_id": "guild1",
+                    "type": 15,
+                    "name": "dwarven-puzzle-box",
+                    "topic": "[IC] puzzle notes",
+                    "permission_overwrites": [],
+                }
+            }
+        )
+        result = set_channel_read_only(
+            client, make_manifest(), channel_id="forum1", read_only=True
+        )
+        self.assertTrue(result["applied"])
+        self.assertTrue(result["changed"])
+        self.assertIsNotNone(overwrite_for(result["overwrites"], "bot1", 1))
+        everyone = overwrite_for(result["overwrites"], "guild1", 0)
+        self.assertIsNotNone(everyone)
+        self.assertTrue(int(everyone["deny"]) & SEND_MESSAGES)
+
 
 class ReadOnlyModeTests(unittest.TestCase):
     def test_read_only_denies_send_and_threads_while_preserving_view_and_bot_access(self):

@@ -78,10 +78,11 @@ def rename_managed_channel(
         CHANNEL_TYPES["text"],
         CHANNEL_TYPES["voice"],
         CHANNEL_TYPES["category"],
+        CHANNEL_TYPES["forum"],
     ):
         raise ChannelError(
             f"unsupported channel type {channel_type} for channel {channel_id}; "
-            "supported types are text (0), voice (2) and category (4)"
+            "supported types are text (0), voice (2), category (4) and forum (15)"
         )
     current_mark = _detect_channel_mark(channel, channel_type)
     effective_mark = mark if mark is not None else current_mark
@@ -93,7 +94,7 @@ def rename_managed_channel(
     mark_changed = mark is not None and mark != current_mark
 
     payload: dict[str, Any] = {}
-    if channel_type == CHANNEL_TYPES["text"]:
+    if channel_type in (CHANNEL_TYPES["text"], CHANNEL_TYPES["forum"]):
         if topic is not None:
             payload["topic"] = apply_mark_to_topic(effective_mark, topic)
         elif mark is not None:
@@ -102,7 +103,7 @@ def rename_managed_channel(
             payload["name"] = name.strip()
     else:
         if topic is not None:
-            raise ChannelError("topic is only supported for text channels")
+            raise ChannelError("topic is only supported for text and forum channels")
         base_name = name if name is not None else str(channel.get("name") or "")
         payload["name"] = _tagged_name(base_name, effective_mark)
 
@@ -202,9 +203,13 @@ def set_channel_read_only(
     keys, rank_role_ids = _resolve_rank_role_ids(manifest, rank_keys)
     channel, guild_id = _require_channel_for_manifest(client, manifest, channel_id)
     channel_type = _channel_type(channel, channel_id)
-    if channel_type not in (CHANNEL_TYPES["text"], CHANNEL_TYPES["category"]):
+    if channel_type not in (
+        CHANNEL_TYPES["text"],
+        CHANNEL_TYPES["category"],
+        CHANNEL_TYPES["forum"],
+    ):
         raise ChannelError(
-            f"read-only mode is supported only for text channels and categories; "
+            f"read-only mode is supported only for text channels, categories and forums; "
             f"channel {channel_id} has type {channel_type}"
         )
     bot_id = _bot_user_id(client)
