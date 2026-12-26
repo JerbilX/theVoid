@@ -87,3 +87,17 @@ When creating a restricted category or channel, the bot automatically injects it
 - The bot cannot perform operations outside its granted bitmask (e.g., deleting roles above it); those remain break-glass actions.
 - Role hierarchy must be maintained manually in Discord Server Settings.
 - Enabling Privileged Intents requires manual confirmation in the Developer Portal.
+
+## Addendum — 2026-12-26 (Issue #63)
+
+During staging rollout on `theVoidServerDev`, Discord rejected `PUT /channels/{id}/pins/{msg_id}` with HTTP `403` (`discord_code=50013`) because Discord migrated pinning permissions out of `MANAGE_MESSAGES` (`1 << 13`) to `PIN_MESSAGES` (`1 << 51`, enabled by `PIN_PERMISSION_MIGRATION_COMPLETE`). In addition, the Architect approved `ATTACH_FILES` (`1 << 15`) and `SEND_POLLS` (`1 << 49`) for both users and the bot.
+
+`LEAST_PRIVILEGE` is expanded with the following named constants while `ADMINISTRATOR` (`1 << 3`) remains strictly forbidden:
+
+| Constant | Bit | Value |
+| --- | --- | --- |
+| `ATTACH_FILES` | 15 | `32768` |
+| `SEND_POLLS` | 49 | `562949953421312` |
+| `PIN_MESSAGES` | 51 | `2251799813685248` |
+
+Updated aggregate Least-Privilege mask: `2815042160552976` (`292393413648 | 32768 | 562949953421312 | 2251799813685248`).
