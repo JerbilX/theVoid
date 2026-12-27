@@ -300,12 +300,13 @@ def _check_bot_role_and_hierarchy(
 
     if owner_member is None:
         if owner_id == guild_owner_id:
+            suffix = _format_roles_above_suffix(roles_by_id, bot_role)
             report.add(
                 "role_hierarchy",
                 True,
                 (
                     f"bot role position {bot_position} is above @everyone and below the "
-                    f"server owner {owner_id} (guild owner)"
+                    f"server owner {owner_id} (guild owner){suffix}"
                 ),
             )
             return
@@ -326,12 +327,13 @@ def _check_bot_role_and_hierarchy(
     )
     if owner_position <= bot_position:
         if owner_id == guild_owner_id and owner_position == 0:
+            suffix = _format_roles_above_suffix(roles_by_id, bot_role)
             report.add(
                 "role_hierarchy",
                 True,
                 (
                     f"bot role position {bot_position} is above @everyone and below the "
-                    f"server owner {owner_id} (guild owner without explicit role)"
+                    f"server owner {owner_id} (guild owner without explicit role){suffix}"
                 ),
             )
             return
@@ -345,14 +347,62 @@ def _check_bot_role_and_hierarchy(
             REMEDIATION_HIERARCHY,
         )
         return
+    owner_top_role_ids = {
+        str(role["id"])
+        for role in owner_roles
+        if int(role.get("position", 0) or 0) == owner_position
+    }
+    suffix = _format_roles_above_suffix(
+        roles_by_id,
+        bot_role,
+        exclude_ids=owner_top_role_ids,
+    )
     report.add(
         "role_hierarchy",
         True,
         (
             f"bot role position {bot_position} is above @everyone and below "
-            f"owner {owner_id} role position {owner_position}"
+            f"owner {owner_id} role position {owner_position}{suffix}"
         ),
     )
+
+
+def _roles_above_bot(
+    roles_by_id: dict[str, dict[str, Any]],
+    bot_role: dict[str, Any],
+    *,
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    bot_position = int(bot_role.get("position", 0) or 0)
+    excluded = set(exclude_ids or ())
+    excluded.add(str(bot_role.get("id", "")))
+    above = [
+        role
+        for role_id, role in roles_by_id.items()
+        if role_id not in excluded
+        and int(role.get("position", 0) or 0) > bot_position
+    ]
+    return sorted(above, key=lambda role: int(role.get("position", 0) or 0), reverse=True)
+
+
+def _format_roles_above_suffix(
+    roles_by_id: dict[str, dict[str, Any]],
+    bot_role: dict[str, Any],
+    *,
+    exclude_ids: set[str] | None = None,
+    limit: int = 5,
+) -> str:
+    above = _roles_above_bot(roles_by_id, bot_role, exclude_ids=exclude_ids)
+    if not above:
+        return ""
+    shown = ", ".join(
+        f"{role.get('name')!r} (pos {int(role.get('position', 0) or 0)})"
+        for role in above[:limit]
+    )
+    remaining = len(above) - limit
+    if remaining > 0:
+        shown = f"{shown}, +{remaining} more"
+    return f"; roles above bot (not manageable via API): {shown}"
 
 
 def _check_administrator_members(

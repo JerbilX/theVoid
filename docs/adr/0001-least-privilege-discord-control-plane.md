@@ -109,3 +109,12 @@ With `Public Bot = OFF` (`bot_public == false`), Discord rejects setting **Insta
 - **Install Link** remains `None` for private bots; installation and in-place re-authorization use the **OAuth2 URL Generator** (`scopes=bot applications.commands`, `permissions=2815042160552976`).
 - `theVoid doctor` treats absent `install_params` on `bot_public == false` as `N/A` (`[PASS]` informational), deferring effective permission certification to `bot_role_permissions`.
 - If `install_params` is present on a private bot (legacy config) or absent when `bot_public` is not `false`, `doctor` continues enforcing the full `scopes` and `LEAST_PRIVILEGE` validation.
+
+## Addendum — 2026-12-27 (Issue #76)
+
+Onboarding remains **zero-touch** for permissions via the OAuth2 install URL, with one irreducible Discord platform constraint on servers with pre-existing roles:
+
+- Discord always creates or leaves the bot's managed role at the bottom of the hierarchy (just above `@everyone`), and the API forbids any bot from raising its own role or editing roles above it (even with `Administrator`).
+- On pre-existing servers, the single unavoidable manual post-install step is dragging the bot's managed role **once** above every manageable role and below the `owner_id` role. On new/empty servers, installing first and creating roles afterward places them beneath the bot automatically.
+- Kicking and re-inviting the bot does **not** fix role position and risks destroying per-member bot overwrites on restricted channels.
+- `theVoid doctor` (`role_hierarchy`) lists any non-owner-top roles sitting above the bot so operators can spot manageable roles blocked by hierarchy without breaking the `owner_id` check.
