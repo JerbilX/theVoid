@@ -9,6 +9,7 @@ from thevoid.channels import (
     create_managed_channel,
     delete_managed_channel,
     mark_managed_channel,
+    migrate_channel_to_forum,
     move_managed_channel,
     normalize_mark,
     rename_managed_channel,
@@ -163,6 +164,48 @@ def _handle_channel(
                 f"parts_created={result['parts_created']}"
             )
         return 0
+    if args.channel_action == "migrate-forum":
+        manifest, _, client = api_client(args.manifest)
+        require_guild_id(manifest)
+        result = migrate_channel_to_forum(
+            client,
+            manifest,
+            source_channel_id=args.source_channel_id,
+            target_channel_id=args.target_channel_id,
+            name=args.name,
+            category_id=args.category,
+            mark=args.mark,
+            layout=args.layout,
+            sort_order=args.sort,
+            admin_role=args.admin_role,
+            dry_run=args.dry_run,
+        )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            forum = result["forum"]
+            verb = "would reuse" if forum["action"] == "reuse" else "would create"
+            if not result["dry_run"]:
+                verb = "reused" if forum["action"] == "reuse" else "created"
+            tag_names = ", ".join(tag["name"] for tag in result["tags"]) or "none"
+            print(
+                f"forum {verb}: {forum['channel_id'] or '(pending)'} ({forum['name']}) "
+                f"tags={tag_names} layout={forum['default_forum_layout']} "
+                f"sort={forum['default_sort_order']}"
+            )
+            print(
+                f"profile threads={result['thread_count']} "
+                f"source_messages={result['source_messages']} "
+                f"attachments={result['attachments']} urls={result['urls']} "
+                f"directory_entries={len(result['directory_entries'])}"
+            )
+            archive = result["archive"]
+            if archive["dry_run"]:
+                state = "would update" if archive["changed"] else "unchanged"
+            else:
+                state = "updated" if archive["applied"] else "unchanged"
+            print(f"source channel {archive['channel_id']}: {state} (not deleted)")
+        return 0
     if args.channel_action == "delete":
         manifest, _, client = api_client(args.manifest)
         require_guild_id(manifest)
@@ -185,5 +228,6 @@ def _handle_channel(
                 print(f"deleted channel {result['channel_id']} ({result.get('name')})")
         return 0
     raise ConfigError(
-        "channel requires an action: create, mark, rename, move, read-only, copy or delete"
+        "channel requires an action: create, mark, rename, move, read-only, copy, "
+        "migrate-forum or delete"
     )

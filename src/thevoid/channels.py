@@ -57,6 +57,7 @@ from thevoid.channel_lifecycle import (
     rename_managed_channel,
     set_channel_read_only,
 )
+from thevoid.forum_migration import migrate_channel_to_forum
 from thevoid.config import Manifest
 from thevoid.permissions import VIEW_CHANNEL
 from thevoid.roles import (
@@ -114,6 +115,7 @@ __all__ = [
     "list_rank_roles",
     "mark_managed_channel",
     "mark_tag",
+    "migrate_channel_to_forum",
     "move_managed_channel",
     "normalize_mark",
     "normalize_overwrites",
