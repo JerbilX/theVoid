@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, MutableMapping, Sequence
 
+from thevoid.changelog_log import ChangelogLogError, ChangelogLogger
 from thevoid.channels import (
     ChannelError,
     create_managed_channel,
@@ -354,6 +355,9 @@ _HANDLER_TEXT = {
         "invite_ok": "Granted access to <@{user_id}> in <#{channel_id}>.",
         "error_api": "Discord API error while executing '/{command}': {detail}",
         "error_validation": "Cannot execute '/{command}': {detail}",
+        "error_changelog": (
+            "Action completed but the #changelog log for '/{command}' failed: {detail}"
+        ),
         "error_unexpected": "Unexpected error while executing '/{command}'.",
     },
     "es": {
@@ -371,6 +375,10 @@ _HANDLER_TEXT = {
         "invite_ok": "Se otorgó acceso a <@{user_id}> en <#{channel_id}>.",
         "error_api": "Error de la API de Discord al ejecutar '/{command}': {detail}",
         "error_validation": "No se pudo ejecutar '/{command}': {detail}",
+        "error_changelog": (
+            "La acción se completó pero falló el registro de #changelog para "
+            "'/{command}': {detail}"
+        ),
         "error_unexpected": "Error inesperado al ejecutar '/{command}'.",
     },
 }
@@ -471,6 +479,9 @@ def _format_error(
     if isinstance(exc, DiscordAPIError):
         detail = _redact_secrets(str(exc), *secrets)
         return messages["error_api"].format(command=command, detail=detail)
+    if isinstance(exc, ChangelogLogError):
+        detail = _redact_secrets(str(exc), *secrets)
+        return messages["error_changelog"].format(command=command, detail=detail)
     if isinstance(exc, (ChannelError, SlashCommandError, ValueError)):
         detail = _redact_secrets(str(exc), *secrets)
         return messages["error_validation"].format(command=command, detail=detail)
@@ -566,6 +577,9 @@ def _handle_create_interaction(
             channel_id=created_id,
             template=template_key,
         )
+        ChangelogLogger(client, manifest, command="slash /create").log(
+            "channel_created", name=raw_name.strip()
+        )
     except Exception as exc:
         content = _format_error(
             messages, "create", exc, bot_token, interaction_token
@@ -659,6 +673,11 @@ def _handle_invite_interaction(
             content = messages["invite_ok"].format(
                 user_id=target_user_id,
                 channel_id=target_channel_id,
+            )
+            ChangelogLogger(client, manifest, command="slash /invite").log(
+                "access_granted",
+                user=target_user_id,
+                channel=target_channel_id,
             )
     except Exception as exc:
         content = _format_error(

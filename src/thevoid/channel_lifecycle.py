@@ -121,17 +121,20 @@ def rename_managed_channel(
     overwrites = ensure_bot_overwrite(current_overwrites, bot_id)
     payload["permission_overwrites"] = overwrites
 
-    changed = _canonical_overwrites(current_overwrites) != _canonical_overwrites(overwrites)
+    changed_fields: list[str] = []
     for key in ("name", "topic", "parent_id"):
         if key not in payload:
             continue
         current_value = str(channel.get(key) or "")
         if current_value != str(payload[key]):
-            changed = True
+            changed_fields.append(key)
     if "position" in payload:
         current_position = channel.get("position")
         if current_position is None or int(current_position) != payload["position"]:
-            changed = True
+            changed_fields.append("position")
+    if _canonical_overwrites(current_overwrites) != _canonical_overwrites(overwrites):
+        changed_fields.append("permission_overwrites")
+    changed = bool(changed_fields)
 
     applied = False
     pinned_notice_updated = False
@@ -156,9 +159,11 @@ def rename_managed_channel(
         "channel_id": str(channel_id),
         "guild_id": guild_id,
         "name": payload.get("name", channel.get("name")),
+        "previous_name": channel.get("name"),
         "mark": effective_mark,
         "dry_run": bool(dry_run),
         "changed": changed,
+        "changed_fields": changed_fields,
         "applied": applied,
         "pinned_notice_updated": pinned_notice_updated,
         "payload": payload,
