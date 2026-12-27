@@ -5,6 +5,7 @@ import json
 from typing import Any, Callable, Sequence
 
 from thevoid.changelog import ensure_changelog_channel
+from thevoid.changelog_log import ChangelogLogger
 from thevoid.channels import (
     copy_channel_messages,
     create_managed_channel,
@@ -51,6 +52,16 @@ def _handle_maintenance(
             state_dir=args.state_dir,
             dry_run=args.dry_run,
         )
+    if not result["dry_run"]:
+        logger = ChangelogLogger(
+            client, manifest, command=f"maintenance {args.maintenance_action}"
+        )
+        action = (
+            "maintenance_enabled"
+            if args.maintenance_action == "on"
+            else "maintenance_disabled"
+        )
+        logger.log(action)
     if args.json_output:
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
@@ -128,6 +139,14 @@ def _handle_channel(
             allow_user_ids=_split_ids(args.allow_users),
         )
         channel_id = created.get("id") if isinstance(created, dict) else None
+        created_name = (
+            str(created.get("name") or args.name)
+            if isinstance(created, dict)
+            else args.name
+        )
+        ChangelogLogger(client, manifest, command="channel create").log(
+            "channel_created", name=created_name
+        )
         print(f"created channel: {channel_id} ({created.get('name') if isinstance(created, dict) else ''})")
         return 0
     if args.channel_action == "mark":
@@ -138,6 +157,14 @@ def _handle_channel(
             manifest,
             channel_id=args.channel_id,
             mark=args.mark,
+        )
+        updated_name = (
+            str(updated.get("name") or args.channel_id)
+            if isinstance(updated, dict)
+            else args.channel_id
+        )
+        ChangelogLogger(client, manifest, command="channel mark").log(
+            "channel_marked", name=updated_name, mark=args.mark
         )
         print(f"marked channel: {args.channel_id} ({updated.get('name') if isinstance(updated, dict) else ''})")
         return 0
@@ -155,6 +182,31 @@ def _handle_channel(
             position=args.position,
             dry_run=args.dry_run,
         )
+        if not result["dry_run"] and result["applied"]:
+            payload = result.get("payload") or {}
+            name = str(result.get("name") or result["channel_id"])
+            logger = ChangelogLogger(client, manifest, command="channel rename")
+            if "name" in payload and str(result.get("previous_name") or "") != name:
+                logger.log(
+                    "channel_renamed",
+                    previous_name=result.get("previous_name") or result["channel_id"],
+                    name=name,
+                )
+            elif "parent_id" in payload:
+                logger.log(
+                    "channel_moved", name=name, category=payload["parent_id"]
+                )
+            else:
+                changed_fields = [
+                    key
+                    for key in ("topic", "permission_overwrites", "position")
+                    if key in payload
+                ]
+                logger.log(
+                    "channel_updated",
+                    name=name,
+                    details=", ".join(changed_fields) or "metadata",
+                )
         if args.json_output:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
@@ -176,6 +228,16 @@ def _handle_channel(
             mark=args.mark,
             dry_run=args.dry_run,
         )
+        if not result["dry_run"] and result["applied"]:
+            payload = result.get("payload") or {}
+            name = str(result.get("name") or result["channel_id"])
+            logger = ChangelogLogger(client, manifest, command="channel move")
+            if "parent_id" in payload:
+                logger.log(
+                    "channel_moved", name=name, category=payload["parent_id"]
+                )
+            else:
+                logger.log("channel_updated", name=name, details="position")
         if args.json_output:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
@@ -203,6 +265,16 @@ def _handle_channel(
             )
             for channel_id in channels
         ]
+        if not args.dry_run:
+            logger = ChangelogLogger(
+                client, manifest, command="channel read-only"
+            )
+            for result in results:
+                if result["applied"]:
+                    logger.log(
+                        "channel_read_only",
+                        name=str(result.get("name") or result["channel_id"]),
+                    )
         payload = {
             "read_only": True,
             "dry_run": bool(args.dry_run),
@@ -232,6 +304,13 @@ def _handle_channel(
             target_channel_id=args.target_channel_id,
             dry_run=args.dry_run,
         )
+        if not result["dry_run"] and result["copied"]:
+            ChangelogLogger(client, manifest, command="channel copy").log(
+                "channel_copied",
+                count=result["copied"],
+                source=result["source_channel_id"],
+                target=result["target_channel_id"],
+            )
         if args.json_output:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
@@ -259,6 +338,15 @@ def _handle_channel(
             admin_role=args.admin_role,
             dry_run=args.dry_run,
         )
+        if not result["dry_run"]:
+            forum = result["forum"]
+            ChangelogLogger(
+                client, manifest, command="channel migrate-forum"
+            ).log(
+                "forum_migrated",
+                source=result["source_channel_id"],
+                name=forum["name"],
+            )
         if args.json_output:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
@@ -295,6 +383,11 @@ def _handle_channel(
             confirm=args.confirm,
             dry_run=args.dry_run,
         )
+        if result["deleted"]:
+            ChangelogLogger(client, manifest, command="channel delete").log(
+                "channel_deleted",
+                name=str(result.get("name") or result["channel_id"]),
+            )
         if args.json_output:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:

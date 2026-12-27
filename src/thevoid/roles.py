@@ -368,6 +368,7 @@ def ensure_rank_roles(
                         "name": role_name,
                         "role_id": role_id,
                         "permissions": "0",
+                        "previous_permissions": str(bits),
                         "would_update": True,
                     }
                 )
@@ -379,6 +380,7 @@ def ensure_rank_roles(
                         "name": role_name,
                         "role_id": role_id,
                         "permissions": "0",
+                        "previous_permissions": str(bits),
                     }
                 )
         else:

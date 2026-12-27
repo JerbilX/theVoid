@@ -156,6 +156,7 @@ def rename_managed_channel(
         "channel_id": str(channel_id),
         "guild_id": guild_id,
         "name": payload.get("name", channel.get("name")),
+        "previous_name": channel.get("name"),
         "mark": effective_mark,
         "dry_run": bool(dry_run),
         "changed": changed,

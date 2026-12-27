@@ -9,6 +9,11 @@ from typing import Any, Sequence
 
 from thevoid import __version__
 from thevoid.bootstrap import initialize
+from thevoid.changelog_log import (
+    ChangelogLogError,
+    ChangelogLogger,
+    bot_profile_changes,
+)
 from thevoid.channels import (
     ChannelError,
     apply_channel_visibility,
@@ -192,6 +197,25 @@ def _handle_messages(args: argparse.Namespace) -> int:
             title=args.title,
             body=args.body,
         )
+        if not result["dry_run"]:
+            logger = ChangelogLogger(
+                client, manifest, command="messages publish"
+            )
+            if result["action"] == "updated":
+                logger.log(
+                    "message_updated",
+                    message_id=result["message_id"],
+                    channel=result["channel_id"],
+                    message_type=result["message_type"],
+                    locale=result["locale"],
+                )
+            else:
+                logger.log(
+                    "message_published",
+                    channel=result["channel_id"],
+                    message_type=result["message_type"],
+                    locale=result["locale"],
+                )
         if args.json_output:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:
@@ -248,6 +272,14 @@ def _handle_messages(args: argparse.Namespace) -> int:
         confirm=args.confirm,
         dry_run=args.dry_run,
     )
+    if not result["dry_run"]:
+        logger = ChangelogLogger(client, manifest, command="messages delete")
+        for message_id in result["deleted"]:
+            logger.log(
+                "message_deleted",
+                message_id=message_id,
+                channel=result["channel_id"],
+            )
     if args.json_output:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
@@ -268,13 +300,24 @@ def _handle_messages(args: argparse.Namespace) -> int:
 def _handle_access(args: argparse.Namespace) -> int:
     if args.access_action not in ("grant", "revoke"):
         raise ConfigError("access requires an action: grant or revoke")
-    _, _, client = _api_client(args.manifest)
+    manifest, _, client = _api_client(args.manifest)
     users = _split_ids(args.users)
+    logger = ChangelogLogger(
+        client, manifest, command=f"access {args.access_action}"
+    )
     if args.access_action == "grant":
         grant_access(client, channel_id=args.channel_id, user_ids=users)
+        for user_id in users:
+            logger.log(
+                "access_granted", user=user_id, channel=args.channel_id
+            )
         print(f"granted VIEW_CHANNEL on channel {args.channel_id} to {', '.join(users)}")
     else:
         revoke_access(client, channel_id=args.channel_id, user_ids=users)
+        for user_id in users:
+            logger.log(
+                "access_revoked", user=user_id, channel=args.channel_id
+            )
         print(f"revoked VIEW_CHANNEL on channel {args.channel_id} from {', '.join(users)}")
     return 0
 
@@ -324,6 +367,17 @@ def _handle_roles(args: argparse.Namespace) -> int:
     result = ensure_rank_roles(client, manifest, dry_run=args.dry_run)
     if not args.dry_run:
         persist_manifest_ranks(manifest, result["ranks"])
+        if result["created"] or result["updated"]:
+            logger = ChangelogLogger(client, manifest, command="roles ensure")
+            for entry in result["created"]:
+                logger.log("role_created", name=entry["name"])
+            for entry in result["updated"]:
+                logger.log(
+                    "role_updated",
+                    name=entry["name"],
+                    previous_permissions=entry.get("previous_permissions", "unknown"),
+                    permissions=entry.get("permissions", "0"),
+                )
     if args.json_output:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
@@ -364,6 +418,23 @@ def _handle_visibility(args: argparse.Namespace) -> int:
             )
             for channel_id in channels
         ]
+        if not args.dry_run:
+            logger = ChangelogLogger(
+                client, manifest, command="visibility apply"
+            )
+            for result in results:
+                if not result["applied"]:
+                    continue
+                action = (
+                    "visibility_restricted"
+                    if result["restricted"]
+                    else "visibility_unrestricted"
+                )
+                logger.log(
+                    action,
+                    name=str(result.get("name") or result["channel_id"]),
+                    ranks=", ".join(result["rank_keys"]) or "none",
+                )
         payload = {
             "restricted": bool(args.restricted),
             "cleanup_residual_overwrites": bool(args.cleanup_residual_overwrites),
@@ -465,6 +536,9 @@ def _handle_commands(args: argparse.Namespace) -> int:
     names = ", ".join(
         f"/{entry.get('name')}" for entry in synced if isinstance(entry, dict)
     ) or "none"
+    ChangelogLogger(client, manifest, command="commands sync").log(
+        "commands_synced", count=len(synced), names=names
+    )
     print(
         f"synced {len(synced)} guild command(s) for guild {manifest.guild_id} "
         f"({manifest.locale}): {names}"
@@ -556,6 +630,10 @@ def _dispatch(args: argparse.Namespace) -> int:
                 application_name=application_name,
                 nick=nick,
             )
+            ChangelogLogger(client, manifest, command="bot-profile --sync").log(
+                "bot_profile_updated",
+                changes=bot_profile_changes(manifest.locale, profile),
+            )
         else:
             if any(
                 value is not None
@@ -619,6 +697,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         ConfigError,
         ChannelError,
+        ChangelogLogError,
         MaintenanceError,
         MessageError,
         DiscordAPIError,
