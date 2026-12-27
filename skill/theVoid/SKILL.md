@@ -35,6 +35,8 @@ Operate multiple Roleplay Discord servers over **Discord REST API v10** with str
    ```
    `init` writes `.thevoid.json` (no secrets), ensures `~/.config/thevoid/<slug>.env` (`0600`), creates/clones `rp-mirror--<slug>` on `main` (`--public` by default), and runs `doctor` + `bot-profile`.
 5. **Gate on `doctor` and Portal Setup:**
+   Onboarding is **zero-touch** once the bot is installed via OAuth2 (`scopes: ["bot", "applications.commands"]`, `permissions: 2815042160552976`). On servers with pre-existing roles, Discord enforces a hard API limit: the bot always lands just above `@everyone` and cannot raise its own role (even with `Administrator`). The **single unavoidable manual step** is dragging the bot's managed role once above every role it must manage and below the owner role (on empty servers, installing first and creating roles afterward avoids this). Never advise kicking and re-inviting the bot to fix role position — it does not raise the role and can destroy per-member bot overwrites on restricted channels (`ADR-0001`).
+
    If `theVoid doctor` reports missing Developer Portal settings (`bot_public`, `Message Content Intent`, `Server Members Intent`, `install_params` with `scopes: ["bot", "applications.commands"]`) or role hierarchy/permissions issues:
    - Run `theVoid invite-url` (prints the Least-Privilege OAuth2 URL, `2815042160552976`, including `applications.commands` to avoid future re-authorization for `v0.2.0` Slash Commands).
    - Guide the user step by step using `docs/DISCORD_BOT_SETUP.md`.

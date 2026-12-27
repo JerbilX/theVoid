@@ -279,6 +279,30 @@ class DoctorFailureTests(DoctorTestBase):
         self.assertIn("below owner", check.detail)
         self.assertIn("Role Hierarchy and Anti-Lockout", check.remediation)
 
+    def test_role_hierarchy_lists_non_owner_roles_above_bot(self):
+        self.fake.roles[1]["position"] = 1
+        for idx in range(6):
+            self.fake.roles.append(
+                {
+                    "id": str(400 + idx),
+                    "name": f"Rank{idx}",
+                    "permissions": "0",
+                    "position": 2 + idx,
+                }
+            )
+        check = self.by_name(self.run_report())["role_hierarchy"]
+        self.assertTrue(check.passed)
+        self.assertIn("roles above bot (not manageable via API):", check.detail)
+        self.assertIn("'Rank5' (pos 7)", check.detail)
+        self.assertIn("'Rank1' (pos 3)", check.detail)
+        self.assertIn("+1 more", check.detail)
+        self.assertNotIn("'Owner'", check.detail)
+
+    def test_role_hierarchy_omits_suffix_when_only_owner_top_role_is_above(self):
+        check = self.by_name(self.run_report())["role_hierarchy"]
+        self.assertTrue(check.passed)
+        self.assertNotIn("roles above bot", check.detail)
+
     def test_unauthorized_administrator_member_fails(self):
         self.fake.members.append(
             {"user": {"id": "rogue", "username": "Rogue"}, "roles": ["300"]}
