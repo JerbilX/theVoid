@@ -151,12 +151,12 @@ def _handle_channel(
         return 0
     if args.channel_action == "mark":
         manifest, _, client = api_client(args.manifest)
-        normalize_mark(args.mark)
+        normalized_mark = normalize_mark(args.mark)
         updated = mark_managed_channel(
             client,
             manifest,
             channel_id=args.channel_id,
-            mark=args.mark,
+            mark=normalized_mark,
         )
         updated_name = (
             str(updated.get("name") or args.channel_id)
@@ -164,7 +164,7 @@ def _handle_channel(
             else args.channel_id
         )
         ChangelogLogger(client, manifest, command="channel mark").log(
-            "channel_marked", name=updated_name, mark=args.mark
+            "channel_marked", name=updated_name, mark=normalized_mark
         )
         print(f"marked channel: {args.channel_id} ({updated.get('name') if isinstance(updated, dict) else ''})")
         return 0
@@ -184,28 +184,31 @@ def _handle_channel(
         )
         if not result["dry_run"] and result["applied"]:
             payload = result.get("payload") or {}
+            changed_fields = list(result.get("changed_fields") or [])
             name = str(result.get("name") or result["channel_id"])
             logger = ChangelogLogger(client, manifest, command="channel rename")
-            if "name" in payload and str(result.get("previous_name") or "") != name:
+            if "name" in changed_fields:
                 logger.log(
                     "channel_renamed",
                     previous_name=result.get("previous_name") or result["channel_id"],
                     name=name,
                 )
-            elif "parent_id" in payload:
+            if "parent_id" in changed_fields:
                 logger.log(
-                    "channel_moved", name=name, category=payload["parent_id"]
+                    "channel_moved",
+                    name=name,
+                    category=payload.get("parent_id") or args.category_id,
                 )
-            else:
-                changed_fields = [
-                    key
-                    for key in ("topic", "permission_overwrites", "position")
-                    if key in payload
-                ]
+            other_fields = [
+                field
+                for field in ("topic", "permission_overwrites", "position")
+                if field in changed_fields
+            ]
+            if other_fields:
                 logger.log(
                     "channel_updated",
                     name=name,
-                    details=", ".join(changed_fields) or "metadata",
+                    details=", ".join(other_fields),
                 )
         if args.json_output:
             print(json.dumps(result, indent=2, sort_keys=True))
@@ -230,14 +233,26 @@ def _handle_channel(
         )
         if not result["dry_run"] and result["applied"]:
             payload = result.get("payload") or {}
+            changed_fields = list(result.get("changed_fields") or [])
             name = str(result.get("name") or result["channel_id"])
             logger = ChangelogLogger(client, manifest, command="channel move")
-            if "parent_id" in payload:
+            if "parent_id" in changed_fields:
                 logger.log(
-                    "channel_moved", name=name, category=payload["parent_id"]
+                    "channel_moved",
+                    name=name,
+                    category=payload.get("parent_id") or args.category_id,
                 )
-            else:
-                logger.log("channel_updated", name=name, details="position")
+            other_fields = [
+                field
+                for field in ("name", "topic", "permission_overwrites", "position")
+                if field in changed_fields
+            ]
+            if other_fields:
+                logger.log(
+                    "channel_updated",
+                    name=name,
+                    details=", ".join(other_fields),
+                )
         if args.json_output:
             print(json.dumps(result, indent=2, sort_keys=True))
         else:

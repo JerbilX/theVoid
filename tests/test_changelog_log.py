@@ -5,15 +5,19 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from thevoid.changelog_log import (
     ChangelogLogError,
     ChangelogLogger,
+    bot_profile_changes,
     format_changelog_entry,
 )
 from thevoid.cli import main
 from thevoid.config import Manifest
+from thevoid.permissions import BOT_OVERWRITE_ALLOW
+from thevoid.slash_commands import APPLICATION_COMMAND, handle_interaction
 
 TIMESTAMP = "2026-01-02 03:04:05 UTC"
 TIMESTAMP_PATTERN = r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\] "
@@ -24,6 +28,7 @@ def make_manifest(
     locale="en",
     changelog_channel_id="900",
     ranks=None,
+    enabled_commands=(),
 ):
     return Manifest(
         path=Path("/tmp/.thevoid.json"),
@@ -35,6 +40,7 @@ def make_manifest(
         mirror_visibility="public",
         mirror_path=Path("/tmp/rp-mirror--srv"),
         ranks=ranks or {},
+        enabled_commands=enabled_commands,
         changelog_channel_id=changelog_channel_id,
     )
 
@@ -96,6 +102,8 @@ class FakeDiscord:
         self.modified_channels = []
         self.deleted_channels = []
         self.bulk_command_calls = []
+        self.interaction_callbacks = []
+        self.interaction_followups = []
         self.user = {"id": "bot1", "username": "thevoid_bot"}
         self.application = {"id": "200", "name": "theVoid"}
         self.member = {"nick": "theVoid"}
@@ -248,6 +256,20 @@ class FakeDiscord:
         self.bulk_command_calls.append((application_id, guild_id, commands))
         return list(commands)
 
+    def create_interaction_response(self, interaction_id, interaction_token, payload):
+        self.interaction_callbacks.append(
+            (interaction_id, interaction_token, payload)
+        )
+        return None
+
+    def edit_original_interaction_response(
+        self, application_id, interaction_token, payload
+    ):
+        self.interaction_followups.append(
+            (application_id, interaction_token, payload)
+        )
+        return {"content": payload.get("content")}
+
 
 class ChangelogLogUnitTests(unittest.TestCase):
     def test_format_entry_localized_examples_have_timestamp_and_details(self):
@@ -313,6 +335,10 @@ class ChangelogLogUnitTests(unittest.TestCase):
         )
         self.assertIn("Se cambió el rol 'X'", es_role)
         self.assertIn("de 8 a 0", es_role)
+
+    def test_bot_profile_changes_localizes_empty_fallback(self):
+        self.assertEqual(bot_profile_changes("en", {"username": None}), "no changes")
+        self.assertEqual(bot_profile_changes("es", {}), "sin cambios")
 
     def test_every_action_formats_in_both_locales_with_utc_timestamp(self):
         cases = {
@@ -530,6 +556,16 @@ class ChangelogCliLoggingTests(unittest.TestCase):
                 self.assertEqual(code, 0, err)
                 self.assert_logged(fake, marked)
 
+    def _stabilize_bot_overwrites(self, fake):
+        fake.channels["chan1"]["permission_overwrites"] = [
+            {
+                "id": "bot1",
+                "type": 1,
+                "allow": str(BOT_OVERWRITE_ALLOW),
+                "deny": "0",
+            }
+        ]
+
     def test_channel_rename_and_move_are_logged_localized(self):
         for locale, renamed, moved in (
             (
@@ -546,6 +582,7 @@ class ChangelogCliLoggingTests(unittest.TestCase):
             with self.subTest(locale=locale, action="rename"):
                 self.write_manifest(locale=locale)
                 fake = FakeDiscord()
+                self._stabilize_bot_overwrites(fake)
                 code, _, err = self.run_cli(
                     ["channel", "rename", "--channel", "chan1", "--name", "Renamed"],
                     fake,
@@ -555,12 +592,62 @@ class ChangelogCliLoggingTests(unittest.TestCase):
             with self.subTest(locale=locale, action="move"):
                 self.write_manifest(locale=locale)
                 fake = FakeDiscord()
+                self._stabilize_bot_overwrites(fake)
                 code, _, err = self.run_cli(
                     ["channel", "move", "--channel", "chan1", "--category", "cat1"],
                     fake,
                 )
                 self.assertEqual(code, 0, err)
                 self.assert_logged(fake, moved)
+
+    def test_channel_rename_topic_omits_unchanged_permission_overwrites(self):
+        self.write_manifest()
+        fake = FakeDiscord()
+        self._stabilize_bot_overwrites(fake)
+        code, _, err = self.run_cli(
+            ["channel", "rename", "--channel", "chan1", "--topic", "new topic"],
+            fake,
+        )
+        self.assertEqual(code, 0, err)
+        logs = fake.changelog_messages()
+        self.assertEqual(len(logs), 1)
+        self.assertIn("Updated channel 'roleplay' (topic)", logs[0])
+        self.assertNotIn("permission_overwrites", logs[0])
+        self.assertNotIn("Renamed channel", logs[0])
+        self.assertNotIn("Moved channel", logs[0])
+
+    def test_channel_rename_name_and_parent_logs_both_transitions(self):
+        self.write_manifest()
+        fake = FakeDiscord()
+        self._stabilize_bot_overwrites(fake)
+        code, _, err = self.run_cli(
+            [
+                "channel",
+                "rename",
+                "--channel",
+                "chan1",
+                "--name",
+                "Renamed",
+                "--category",
+                "cat1",
+            ],
+            fake,
+        )
+        self.assertEqual(code, 0, err)
+        logs = fake.changelog_messages()
+        self.assertEqual(len(logs), 2)
+        self.assertIn("Renamed channel 'roleplay' to 'Renamed'", logs[0])
+        self.assertIn("Moved channel 'Renamed' to category 'cat1'", logs[1])
+        self.assertNotIn("permission_overwrites", "\n".join(logs))
+
+    def test_channel_mark_normalizes_mark_in_log(self):
+        self.write_manifest()
+        fake = FakeDiscord()
+        code, _, err = self.run_cli(
+            ["channel", "mark", "--channel", "chan1", "--mark", "IC"], fake
+        )
+        self.assertEqual(code, 0, err)
+        self.assert_logged(fake, "Marked channel 'roleplay' as 'ic'")
 
     def test_channel_read_only_copy_delete_are_logged_localized(self):
         for locale, read_only, copied, deleted in (
@@ -852,6 +939,86 @@ class ChangelogCliLoggingTests(unittest.TestCase):
                 code, _, err = self.run_cli(["commands", "sync"], fake)
                 self.assertEqual(code, 0, err)
                 self.assert_logged(fake, commands_text)
+
+    def _slash_interaction(self, name, options, *, user_id="300"):
+        return {
+            "id": "int-1",
+            "type": APPLICATION_COMMAND,
+            "token": "interaction-token-secret",
+            "application_id": "200",
+            "channel_id": "chan1",
+            "data": {"name": name, "options": options},
+            "member": {"user": {"id": user_id}, "permissions": "0"},
+        }
+
+    def test_slash_create_and_invite_log_when_changelog_configured(self):
+        for locale, created, granted in (
+            (
+                "en",
+                "Created channel 'sala-nueva'",
+                "Granted access for @555 to #chan1",
+            ),
+            (
+                "es",
+                "Se creó el canal 'sala-nueva'",
+                "Se otorgó acceso a @555 en #chan1",
+            ),
+        ):
+            with self.subTest(locale=locale, command="create"):
+                fake = FakeDiscord()
+                manifest = make_manifest(
+                    locale=locale, enabled_commands=("create", "invite")
+                )
+                handle_interaction(
+                    fake,
+                    manifest,
+                    self._slash_interaction(
+                        "create",
+                        [{"name": "name", "value": "sala-nueva"}],
+                    ),
+                    credentials=SimpleNamespace(
+                        bot_token=fake.token, client_id="200"
+                    ),
+                )
+                self.assert_logged(fake, created)
+            with self.subTest(locale=locale, command="invite"):
+                fake = FakeDiscord()
+                manifest = make_manifest(
+                    locale=locale, enabled_commands=("create", "invite")
+                )
+                handle_interaction(
+                    fake,
+                    manifest,
+                    self._slash_interaction(
+                        "invite",
+                        [{"name": "user", "value": "555"}],
+                    ),
+                    credentials=SimpleNamespace(
+                        bot_token=fake.token, client_id="200"
+                    ),
+                )
+                self.assert_logged(fake, granted)
+
+    def test_slash_changelog_failure_is_reported_in_interaction_response(self):
+        fake = FakeDiscord()
+        fake.raise_on_message_channel = "900"
+        manifest = make_manifest(enabled_commands=("create",))
+        handle_interaction(
+            fake,
+            manifest,
+            self._slash_interaction(
+                "create",
+                [{"name": "name", "value": "sala-nueva"}],
+            ),
+            credentials=SimpleNamespace(bot_token=fake.token, client_id="200"),
+        )
+        self.assertEqual(len(fake.interaction_followups), 1)
+        content = fake.interaction_followups[0][2]["content"]
+        self.assertIn("#changelog", content)
+        self.assertIn("900", content)
+        self.assertIn("theVoid changelog ensure", content)
+        self.assertNotIn("very-secret-token", content)
+        self.assertNotIn("interaction-token-secret", content)
 
     def test_missing_changelog_id_in_cli_warns_once_and_command_succeeds(self):
         self.write_manifest(changelog_channel_id=None)

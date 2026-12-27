@@ -177,7 +177,8 @@ def bot_profile_changes(locale: str, profile: dict[str, Any]) -> str:
         value = profile.get(key)
         if value is not None:
             parts.append(f"{labels[key]}={value!r}")
-    return ", ".join(parts) or "no changes"
+    fallback = "sin cambios" if locale == "es" else "no changes"
+    return ", ".join(parts) or fallback
 
 
 class ChangelogLogger:
@@ -190,11 +191,14 @@ class ChangelogLogger:
     def log(self, action: str, **details: Any) -> bool:
         if _LOGGING_ACTIVE.get():
             return False
-        channel_id = str(self._manifest.changelog_channel_id or "").strip()
+        channel_id = str(
+            getattr(self._manifest, "changelog_channel_id", None) or ""
+        ).strip()
         if not channel_id:
             if not self._warned_missing:
+                manifest_path = getattr(self._manifest, "path", "(unknown manifest)")
                 print(
-                    f"warning: manifest {self._manifest.path} is missing "
+                    f"warning: manifest {manifest_path} is missing "
                     f"'changelog_channel_id'; skipping #{CHANGELOG_CHANNEL_NAME} log for "
                     f"command '{self._command}'. Run `theVoid changelog ensure` to "
                     "configure it.",
