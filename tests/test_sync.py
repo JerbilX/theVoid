@@ -122,6 +122,78 @@ class SyncFilteringTests(SyncTestBase):
         mirror = self.manifest.mirror_path
         self.assertFalse((mirror / "channels").exists())
 
+    def test_changelog_channel_id_is_ignored_even_if_topic_is_ic(self):
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "slug": "srv",
+                    "guild_id": "100",
+                    "client_id": "200",
+                    "changelog_channel_id": "9",
+                }
+            ),
+            encoding="utf-8",
+        )
+        manifest = load_manifest(self.manifest_path)
+        client = FakeSyncClient(
+            channels=[
+                {"id": "9", "name": "changelog", "type": 0, "topic": "[IC] changelog"},
+                {"id": "1", "name": "[IC] RP", "type": 0, "topic": "[IC] RP"},
+            ],
+            messages={
+                "9": [
+                    {
+                        "id": "90",
+                        "content": "internal changelog",
+                        "author": {"username": "theVoid"},
+                        "timestamp": "t1",
+                    }
+                ],
+                "1": [
+                    {
+                        "id": "10",
+                        "content": "visible",
+                        "author": {"username": "Ana"},
+                        "timestamp": "t2",
+                    }
+                ],
+            },
+        )
+        result = run_sync(manifest, client)
+        self.assertEqual(result.channels_scanned, 1)
+        self.assertEqual(client.calls, [("1", "0")])
+        self.assertNotIn("internal changelog", self.mirror_files_text())
+
+    def test_changelog_dual_mark_ooc_is_ignored(self):
+        client = FakeSyncClient(
+            channels=[
+                {"id": "5", "name": "changelog", "type": 0, "topic": "[OOC]"},
+                {"id": "1", "name": "[IC] RP", "type": 0, "topic": "[IC] RP"},
+            ],
+            messages={
+                "5": [
+                    {
+                        "id": "50",
+                        "content": "changelog entry",
+                        "author": {"username": "theVoid"},
+                        "timestamp": "t1",
+                    }
+                ],
+                "1": [
+                    {
+                        "id": "10",
+                        "content": "visible",
+                        "author": {"username": "Ana"},
+                        "timestamp": "t2",
+                    }
+                ],
+            },
+        )
+        result = run_sync(self.manifest, client)
+        self.assertEqual(result.channels_scanned, 1)
+        self.assertEqual(client.calls, [("1", "0")])
+        self.assertNotIn("changelog entry", self.mirror_files_text())
+
 
 class DescendingPaginatedClient:
     def __init__(self, items):

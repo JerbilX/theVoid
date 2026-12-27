@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from thevoid.changelog import audit_changelog_channel
+from thevoid.channel_core import ChannelError
 from thevoid.config import Credentials, Manifest, inspect_credentials
 from thevoid.discord_client import DiscordAPIError
 from thevoid.permissions import (
@@ -22,6 +24,7 @@ REMEDIATION_INTENTS = f"{DOCS_SETUP} §2 Privileged Gateway Intents"
 REMEDIATION_INSTALL = f"{DOCS_SETUP} §3 Default Install Settings (install_params)"
 REMEDIATION_INSTALL_AUTH = f"{DOCS_SETUP} §4 Install / Re-Authorize the Bot"
 REMEDIATION_HIERARCHY = f"{DOCS_SETUP} §5 Role Hierarchy and Anti-Lockout"
+REMEDIATION_CHANGELOG = "`theVoid changelog ensure`"
 
 
 @dataclass(frozen=True)
@@ -405,13 +408,34 @@ def _format_roles_above_suffix(
     return f"; roles above bot (not manageable via API): {shown}"
 
 
-def _check_administrator_members(
-    report: DoctorReport,
+def _changelog_admin_bypass_suffix(
     manifest: Manifest,
     guild: dict[str, Any],
-    roles: list[dict[str, Any]],
-    members: list[dict[str, Any]],
-) -> None:
+    admin_members: list[dict[str, Any]],
+) -> str:
+    if not manifest.changelog_channel_id:
+        return ""
+    owner_id = str(manifest.owner_id or guild.get("owner_id") or "").strip()
+    extra_admins = [
+        member
+        for member in admin_members
+        if str(member.get("user", {}).get("id", "")) != owner_id
+    ]
+    if not extra_admins:
+        return ""
+    listing = ", ".join(
+        f"{_member_display(member)} ({member.get('user', {}).get('id')})"
+        for member in extra_admins
+    )
+    return (
+        f"; WARNING: Administrator bypasses #changelog overwrites for members "
+        f"other than owner_id {owner_id or '(unset)'}: {listing}"
+    )
+
+
+def _administrator_members(
+    roles: list[dict[str, Any]], members: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     admin_role_ids = {
         str(role["id"])
         for role in roles
@@ -426,6 +450,19 @@ def _check_administrator_members(
         role_ids = set(_member_role_ids(member))
         if role_ids & admin_role_ids:
             admin_members.append(member)
+    return admin_members
+
+
+def _check_administrator_members(
+    report: DoctorReport,
+    manifest: Manifest,
+    guild: dict[str, Any],
+    roles: list[dict[str, Any]],
+    members: list[dict[str, Any]],
+    admin_members: list[dict[str, Any]] | None = None,
+) -> None:
+    if admin_members is None:
+        admin_members = _administrator_members(roles, members)
 
     guild_owner_id = str(guild.get("owner_id")) if guild.get("owner_id") else None
     owner_id = str(manifest.owner_id or guild_owner_id) if (manifest.owner_id or guild_owner_id) else None
@@ -443,7 +480,8 @@ def _check_administrator_members(
         report.add(
             "administrator_members",
             False,
-            f"members holding Administrator besides owner: {listing}",
+            f"members holding Administrator besides owner: {listing}"
+            f"{_changelog_admin_bypass_suffix(manifest, guild, admin_members)}",
             REMEDIATION_HIERARCHY,
         )
         return
@@ -463,7 +501,117 @@ def _check_administrator_members(
     report.add(
         "administrator_members",
         True,
-        f"Administrator members restricted to break-glass owner: {names or guild_owner_id}",
+        f"Administrator members restricted to break-glass owner: {names or guild_owner_id}"
+        f"{_changelog_admin_bypass_suffix(manifest, guild, admin_members)}",
+    )
+
+
+def _check_changelog(
+    report: DoctorReport,
+    manifest: Manifest,
+    client: Any,
+    *,
+    bot_user_id: str,
+    guild: dict[str, Any],
+    admin_members: list[dict[str, Any]] | None,
+) -> None:
+    if not manifest.changelog_channel_id:
+        report.add(
+            "changelog",
+            True,
+            "changelog_channel_id is not configured; private #changelog audit skipped "
+            "(run `theVoid changelog ensure`)",
+        )
+        return
+
+    try:
+        audit = audit_changelog_channel(
+            client, manifest, bot_user_id=bot_user_id
+        )
+    except (DiscordAPIError, ChannelError) as exc:
+        detail = f"changelog audit failed: {exc}"
+        report.add("changelog_channel", False, detail, REMEDIATION_CHANGELOG)
+        report.add(
+            "changelog_dual_mark",
+            False,
+            "cannot verify [OOC] dual-mark because changelog audit failed",
+            REMEDIATION_CHANGELOG,
+        )
+        report.add(
+            "changelog_overwrites",
+            False,
+            "cannot verify overwrites because changelog audit failed",
+            REMEDIATION_CHANGELOG,
+        )
+    else:
+        channel_id = audit["channel_id"]
+        report.add(
+            "changelog_channel",
+            audit["exists_ok"],
+            (
+                f"channel {channel_id} exists as text channel #{audit.get('name')} "
+                f"in guild {manifest.guild_id}"
+                if audit["exists_ok"]
+                else "; ".join(audit["existence_issues"])
+            ),
+            REMEDIATION_CHANGELOG,
+        )
+        report.add(
+            "changelog_dual_mark",
+            audit["dual_mark_ok"],
+            (
+                f"channel {channel_id} has [OOC] topic and localized pinned notice "
+                f"for locale {manifest.locale!r}"
+                if audit["dual_mark_ok"]
+                else "; ".join(audit["dual_mark_issues"])
+            ),
+            REMEDIATION_CHANGELOG,
+        )
+        report.add(
+            "changelog_overwrites",
+            audit["overwrites_ok"],
+            (
+                f"channel {channel_id} enforces strict #changelog overwrites "
+                "(@everyone denied VIEW, bot allowed, owner read-only)"
+                if audit["overwrites_ok"]
+                else "; ".join(audit["overwrite_issues"])
+            ),
+            REMEDIATION_CHANGELOG,
+        )
+
+    if admin_members is None:
+        report.add(
+            "changelog_administrator_bypass",
+            False,
+            "cannot audit Administrator bypass of #changelog overwrites: "
+            "guild member list unavailable",
+            REMEDIATION_INTENTS,
+        )
+        return
+    owner_id = str(manifest.owner_id or guild.get("owner_id") or "").strip()
+    extra_admins = [
+        member
+        for member in admin_members
+        if str(member.get("user", {}).get("id", "")) != owner_id
+    ]
+    if extra_admins:
+        listing = ", ".join(
+            f"{_member_display(member)} ({member.get('user', {}).get('id')})"
+            for member in extra_admins
+        )
+        report.add(
+            "changelog_administrator_bypass",
+            False,
+            f"WARNING: Administrator members other than owner_id "
+            f"{owner_id or '(unset)'} bypass #changelog channel overwrites: {listing}",
+            REMEDIATION_HIERARCHY,
+        )
+        return
+    report.add(
+        "changelog_administrator_bypass",
+        True,
+        f"no Administrator members besides owner_id {owner_id or '(unset)'} bypass "
+        "#changelog overwrites",
     )
 
 
@@ -574,6 +722,7 @@ def run_doctor(
         fetch_member,
     )
 
+    admin_members: list[dict[str, Any]] | None = None
     if members_error is not None or members is None:
         report.add(
             "administrator_members",
@@ -583,7 +732,19 @@ def run_doctor(
             REMEDIATION_INTENTS,
         )
     else:
-        _check_administrator_members(report, manifest, guild, roles, members)
+        admin_members = _administrator_members(roles, members)
+        _check_administrator_members(
+            report, manifest, guild, roles, members, admin_members
+        )
+
+    _check_changelog(
+        report,
+        manifest,
+        client,
+        bot_user_id=bot_user_id,
+        guild=guild,
+        admin_members=admin_members,
+    )
 
     return report
 

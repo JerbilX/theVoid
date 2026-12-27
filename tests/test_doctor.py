@@ -10,12 +10,16 @@ from unittest import mock
 from thevoid.cli import main
 from thevoid.config import load_credentials, load_manifest
 from thevoid.discord_client import DiscordAPIError
+from thevoid.channel_core import notice_text
 from thevoid.doctor import format_report, run_doctor
 from thevoid.permissions import (
     ADMINISTRATOR,
     GATEWAY_GUILD_MEMBERS_LIMITED,
     GATEWAY_MESSAGE_CONTENT_LIMITED,
     LEAST_PRIVILEGE,
+    READ_MESSAGE_HISTORY,
+    SEND_MESSAGES,
+    VIEW_CHANNEL,
 )
 
 
@@ -59,6 +63,8 @@ class FakeDoctorClient:
             },
         ]
         self.current_user = {"id": "bot1", "username": "theVoidBot"}
+        self.channel = None
+        self.pinned_messages = {}
         self.members_error = None
         self.app_error = None
         self.current_user_error = None
@@ -94,6 +100,16 @@ class FakeDoctorClient:
             if member["user"]["id"] == user_id:
                 return member
         raise DiscordAPIError("Unknown Member", status=404)
+
+    def get_channel(self, channel_id):
+        self.calls.append(("get_channel", channel_id))
+        if self.channel is None or str(self.channel.get("id")) != str(channel_id):
+            raise DiscordAPIError("Unknown Channel", status=404)
+        return dict(self.channel)
+
+    def get_pinned_messages(self, channel_id):
+        self.calls.append(("get_pinned_messages", channel_id))
+        return [dict(item) for item in self.pinned_messages.get(str(channel_id), [])]
 
 
 class DoctorTestBase(unittest.TestCase):
@@ -367,6 +383,171 @@ class DoctorFailureTests(DoctorTestBase):
         self.assertFalse(report.checks[0].passed)
         self.assertIn("expected 0600", report.checks[0].detail)
         self.assertIn("Application Basics", report.checks[0].remediation)
+
+
+class DoctorChangelogTests(DoctorTestBase):
+    CHANNEL_ID = "900000000000000001"
+
+    def setUp(self):
+        super().setUp()
+        self.fake.channel = {
+            "id": self.CHANNEL_ID,
+            "guild_id": "100",
+            "type": 0,
+            "name": "changelog",
+            "topic": "[OOC]",
+            "permission_overwrites": [
+                {"id": "100", "type": 0, "allow": "0", "deny": str(VIEW_CHANNEL)},
+                {
+                    "id": "bot1",
+                    "type": 1,
+                    "allow": str(
+                        VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
+                    ),
+                    "deny": "0",
+                },
+                {
+                    "id": "owner",
+                    "type": 1,
+                    "allow": str(VIEW_CHANNEL | READ_MESSAGE_HISTORY),
+                    "deny": str(SEND_MESSAGES),
+                },
+            ],
+        }
+        self.fake.pinned_messages[self.CHANNEL_ID] = [
+            {
+                "id": "m1",
+                "content": notice_text("en", "ooc"),
+                "author": {"id": "bot1"},
+            }
+        ]
+
+    def configure_changelog(self):
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "slug": "srv",
+                    "guild_id": "100",
+                    "client_id": "200",
+                    "owner_id": "owner",
+                    "changelog_channel_id": self.CHANNEL_ID,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.manifest = load_manifest(self.manifest_path)
+
+    def test_unconfigured_changelog_reports_informational_check(self):
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        check = self.by_name(report)["changelog"]
+        self.assertTrue(check.passed)
+        self.assertIn("changelog_channel_id", check.detail)
+        self.assertIn("not configured", check.detail)
+
+    def test_configured_valid_changelog_passes_all_checks(self):
+        self.configure_changelog()
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        checks = self.by_name(report)
+        for name in (
+            "changelog_channel",
+            "changelog_dual_mark",
+            "changelog_overwrites",
+            "changelog_administrator_bypass",
+        ):
+            self.assertIn(name, checks)
+            self.assertTrue(checks[name].passed, checks[name])
+
+    def test_missing_changelog_channel_fails_existence_and_dependents(self):
+        self.configure_changelog()
+        self.fake.channel = None
+        checks = self.by_name(self.run_report())
+        self.assertFalse(checks["changelog_channel"].passed)
+        self.assertIn("not found", checks["changelog_channel"].detail)
+        self.assertFalse(checks["changelog_dual_mark"].passed)
+        self.assertFalse(checks["changelog_overwrites"].passed)
+
+    def test_wrong_dual_mark_fails_topic_and_pinned_notice_validation(self):
+        self.configure_changelog()
+        self.fake.channel["topic"] = "[IC] changelog"
+        self.fake.pinned_messages[self.CHANNEL_ID] = []
+        check = self.by_name(self.run_report())["changelog_dual_mark"]
+        self.assertFalse(check.passed)
+        self.assertIn("[OOC]", check.detail)
+        self.assertIn("pinned", check.detail)
+
+    def test_pinned_notice_must_match_manifest_locale(self):
+        self.configure_changelog()
+        self.fake.pinned_messages[self.CHANNEL_ID] = [
+            {
+                "id": "m1",
+                "content": notice_text("en", "ooc"),
+                "author": {"id": "bot1"},
+            }
+        ]
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "slug": "srv",
+                    "guild_id": "100",
+                    "client_id": "200",
+                    "owner_id": "owner",
+                    "locale": "es",
+                    "changelog_channel_id": self.CHANNEL_ID,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.manifest = load_manifest(self.manifest_path)
+        check = self.by_name(self.run_report())["changelog_dual_mark"]
+        self.assertFalse(check.passed)
+        self.assertIn("pinned", check.detail)
+        self.assertIn("'es'", check.detail)
+
+    def test_bad_overwrites_fail_strict_overwrite_audit(self):
+        self.configure_changelog()
+        self.fake.channel["permission_overwrites"] = [
+            {"id": "100", "type": 0, "allow": str(VIEW_CHANNEL), "deny": "0"},
+            {"id": "bot1", "type": 1, "allow": "0", "deny": "0"},
+            {
+                "id": "owner",
+                "type": 1,
+                "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                "deny": "0",
+            },
+        ]
+        check = self.by_name(self.run_report())["changelog_overwrites"]
+        self.assertFalse(check.passed)
+        self.assertIn("@everyone", check.detail)
+        self.assertIn("bot1", check.detail)
+        self.assertIn("owner", check.detail)
+
+    def test_third_party_overwrite_fails_strict_overwrite_audit(self):
+        self.configure_changelog()
+        self.fake.channel["permission_overwrites"].append(
+            {
+                "id": "third-party-role",
+                "type": 0,
+                "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                "deny": "0",
+            }
+        )
+        check = self.by_name(self.run_report())["changelog_overwrites"]
+        self.assertFalse(check.passed)
+        self.assertIn("third-party-role", check.detail)
+        self.assertIn("type 0", check.detail)
+
+    def test_extra_administrator_member_warns_about_overwrite_bypass(self):
+        self.configure_changelog()
+        self.fake.members.append(
+            {"user": {"id": "rogue", "username": "Rogue"}, "roles": ["300"]}
+        )
+        check = self.by_name(self.run_report())["changelog_administrator_bypass"]
+        self.assertFalse(check.passed)
+        self.assertIn("WARNING", check.detail)
+        self.assertIn("bypass", check.detail)
+        self.assertIn("Rogue", check.detail)
 
 
 class DoctorCliTests(DoctorTestBase):
