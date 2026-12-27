@@ -122,6 +122,15 @@ def _check_application(report: DoctorReport, application: dict[str, Any]) -> Non
 
     install_params = application.get("install_params")
     if not isinstance(install_params, dict):
+        if bot_public is False:
+            # Discord disallows a Default Install Link on private apps, leaving install_params absent.
+            detail = (
+                "N/A for private bot (bot_public == false; install_params absent; "
+                "effective permissions audited in bot_role_permissions)"
+            )
+            report.add("install_scopes", True, detail)
+            report.add("install_permissions", True, detail)
+            return
         report.add(
             "install_scopes",
             False,

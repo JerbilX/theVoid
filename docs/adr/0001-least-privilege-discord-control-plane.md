@@ -101,3 +101,11 @@ During staging rollout on `theVoidServerDev`, Discord rejected `PUT /channels/{i
 | `PIN_MESSAGES` | 51 | `2251799813685248` |
 
 Updated aggregate Least-Privilege mask: `2815042160552976` (`292393413648 | 32768 | 562949953421312 | 2251799813685248`).
+
+## Addendum — 2026-12-27 (Issue #74)
+
+With `Public Bot = OFF` (`bot_public == false`), Discord rejects setting **Install Link** to **Discord Provided Link** ("Private application cannot have a default authorization link") and omits `install_params` from `GET /applications/@me`.
+
+- **Install Link** remains `None` for private bots; installation and in-place re-authorization use the **OAuth2 URL Generator** (`scopes=bot applications.commands`, `permissions=2815042160552976`).
+- `theVoid doctor` treats absent `install_params` on `bot_public == false` as `N/A` (`[PASS]` informational), deferring effective permission certification to `bot_role_permissions`.
+- If `install_params` is present on a private bot (legacy config) or absent when `bot_public` is not `false`, `doctor` continues enforcing the full `scopes` and `LEAST_PRIVILEGE` validation.

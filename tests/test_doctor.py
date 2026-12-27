@@ -169,6 +169,18 @@ class DoctorPassTests(DoctorTestBase):
         report = self.run_report()
         self.assertTrue(self.by_name(report)["install_permissions"].passed)
 
+    def test_private_bot_without_install_params_passes_as_na(self):
+        self.fake.application.pop("install_params")
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        checks = self.by_name(report)
+        self.assertTrue(checks["install_scopes"].passed)
+        self.assertTrue(checks["install_permissions"].passed)
+        self.assertIn("N/A", checks["install_scopes"].detail)
+        self.assertIn("bot_role_permissions", checks["install_scopes"].detail)
+        self.assertIn("N/A", checks["install_permissions"].detail)
+        self.assertIn("bot_role_permissions", checks["install_permissions"].detail)
+
     def test_resolves_bot_user_id_then_fetches_guild_member_by_id(self):
         self.fake.current_user = {"id": "bot-777", "username": "theVoidBot"}
         self.fake.member = {
@@ -221,8 +233,18 @@ class DoctorFailureTests(DoctorTestBase):
         self.assertFalse(check.passed)
         self.assertIn(str(LEAST_PRIVILEGE), check.detail)
 
-    def test_missing_install_params_fails_both_checks(self):
+    def test_missing_install_params_fails_when_bot_public_is_true(self):
+        self.fake.application["bot_public"] = True
         self.fake.application.pop("install_params")
+        checks = self.by_name(self.run_report())
+        self.assertFalse(checks["install_scopes"].passed)
+        self.assertFalse(checks["install_permissions"].passed)
+
+    def test_private_bot_with_invalid_install_params_still_fails(self):
+        self.fake.application["install_params"] = {
+            "scopes": ["bot"],
+            "permissions": str(LEAST_PRIVILEGE | ADMINISTRATOR),
+        }
         checks = self.by_name(self.run_report())
         self.assertFalse(checks["install_scopes"].passed)
         self.assertFalse(checks["install_permissions"].passed)
