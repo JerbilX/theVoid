@@ -7,7 +7,7 @@ This guide explains how to build, configure, and run the optional `theVoid` Gate
 ## Prerequisites
 
 - A server already bootstrapped with `theVoid` (`v0.1.0` or later).
-  - **No Developer Portal changes or OAuth2 re-authorization are required** if your bot was installed with `theVoid invite-url` (which already includes `bot` + `applications.commands` and the Least-Privilege bitmask `292393413648`).
+  - **No Developer Portal changes or OAuth2 re-authorization are required** if your bot was installed with `theVoid invite-url` (which already includes `bot` + `applications.commands` and the Least-Privilege bitmask `2815042160552976`).
 - Either:
   - Docker / Podman (recommended for always-on hosting), or
   - Python `>=3.11` with `pip install '.[daemon]'` (`websockets`).

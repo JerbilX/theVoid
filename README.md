@@ -25,7 +25,7 @@ pip install -e '.[daemon]'
 
 ## Quick Start
 
-1. Follow `docs/DISCORD_BOT_SETUP.md` to configure the bot in the Discord Developer Portal (`Public Bot = OFF`, Privileged Intents ON, `scopes: ["bot", "applications.commands"]`, Least-Privilege bitmask `292393413648`).
+1. Follow `docs/DISCORD_BOT_SETUP.md` to configure the bot in the Discord Developer Portal (`Public Bot = OFF`, Privileged Intents ON, `scopes: ["bot", "applications.commands"]`, Least-Privilege bitmask `2815042160552976`).
 2. Run `theVoid status --json` to inspect existing manifests, credentials, and mirror status.
 3. Bootstrap a server with `theVoid init`, verify with `theVoid doctor`, and manage bot identity with `theVoid bot-profile`.
 4. Operate channels, restricted room access, and `[IC]` mirrors via `theVoid channel`, `theVoid access`, `theVoid sync`, and `theVoid mirror-sync`.
