@@ -54,6 +54,7 @@ from thevoid.doctor import (
     run_doctor,
 )
 from thevoid.gateway import GatewayClient, GatewayError
+from thevoid.maintenance import MaintenanceError
 from thevoid.messages import (
     MessageError,
     delete_managed_messages,
@@ -68,7 +69,7 @@ from thevoid.slash_commands import (
 )
 from thevoid.snapshot import build_snapshot, write_snapshot
 from thevoid.sync import SyncError, mirror_sync, run_sync
-from thevoid.cli_handlers import _handle_channel, _split_ids
+from thevoid.cli_handlers import _handle_channel, _handle_maintenance, _split_ids
 from thevoid.cli_parser import register_subparsers
 
 
@@ -578,6 +579,9 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "visibility":
         return _handle_visibility(args)
 
+    if args.command == "maintenance":
+        return _handle_maintenance(args, _api_client)
+
     if args.command == "init":
         return _handle_init(args)
 
@@ -607,6 +611,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         ConfigError,
         ChannelError,
+        MaintenanceError,
         MessageError,
         DiscordAPIError,
         GatewayError,

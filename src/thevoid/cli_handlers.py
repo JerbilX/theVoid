@@ -17,6 +17,65 @@ from thevoid.channels import (
 )
 from thevoid.commands import require_guild_id
 from thevoid.config import ConfigError
+from thevoid.maintenance import (
+    MaintenanceError,
+    disable_maintenance,
+    enable_maintenance,
+)
+
+
+def _handle_maintenance(
+    args: argparse.Namespace,
+    api_client: Callable[[str | None], tuple[Any, Any, Any]],
+) -> int:
+    if args.maintenance_action not in ("on", "off"):
+        raise MaintenanceError("maintenance requires an action: on or off")
+    manifest, _, client = api_client(args.manifest)
+    if args.maintenance_action == "on":
+        result = enable_maintenance(
+            client,
+            manifest,
+            status_channel=args.status_channel,
+            admin_role=args.admin_role,
+            reason=args.reason,
+            state_dir=args.state_dir,
+            dry_run=args.dry_run,
+        )
+    else:
+        result = disable_maintenance(
+            client,
+            manifest,
+            status_channel=args.status_channel,
+            reason=args.reason,
+            state_dir=args.state_dir,
+            dry_run=args.dry_run,
+        )
+    if args.json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    if result["action"] == "on":
+        if result["dry_run"]:
+            state = "would enable"
+        else:
+            state = "enabled"
+        snapshot_state = (
+            f"snapshot={result['snapshot_path']}"
+            if result["snapshot_written"] or result["dry_run"]
+            else f"snapshot={result['snapshot_path']} (not written)"
+        )
+        print(
+            f"maintenance {state} for guild {result['guild_id']}: {snapshot_state}; "
+            f"channels={len(result['channels'])}, "
+            f"status_channel={result['status_channel_id'] or '(pending)'}"
+        )
+    else:
+        state = "would disable" if result["dry_run"] else "disabled"
+        print(
+            f"maintenance {state} for guild {result['guild_id']}: "
+            f"restored={len(result['restored'])}, unchanged={len(result['unchanged'])}, "
+            f"snapshot_deleted={result['snapshot_deleted']}"
+        )
+    return 0
 
 
 def _split_ids(values: Sequence[str]) -> list[str]:
