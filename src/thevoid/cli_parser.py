@@ -296,6 +296,31 @@ def register_subparsers(subparsers: Any) -> None:
             )
         action_parser.add_argument("--json", action="store_true", dest="json_output")
 
+    maintenance_parser = subparsers.add_parser(
+        "maintenance", help="enable or disable reversible read-only maintenance mode"
+    )
+    maintenance_sub = maintenance_parser.add_subparsers(dest="maintenance_action")
+    for action, help_text in (
+        (
+            "on",
+            "snapshot permission overwrites, make the server read-only and announce it",
+        ),
+        ("off", "restore the saved permission overwrites and announce the end"),
+    ):
+        action_parser = maintenance_sub.add_parser(action, help=help_text)
+        action_parser.add_argument("--dry-run", action="store_true")
+        action_parser.add_argument("--json", action="store_true", dest="json_output")
+        action_parser.add_argument("--status-channel", default=None)
+        action_parser.add_argument("--reason", default=None)
+        action_parser.add_argument("--state-dir", default=None)
+        if action == "on":
+            action_parser.add_argument(
+                "--admin-role",
+                dest="admin_role",
+                default=None,
+                help="Admin role ID excluded from maintenance denies",
+            )
+
     init_parser = subparsers.add_parser(
         "init", help="bootstrap manifest, 0600 credentials, mirror, doctor and bot-profile"
     )
