@@ -477,6 +477,34 @@ class DoctorChangelogTests(DoctorTestBase):
         self.assertIn("[OOC]", check.detail)
         self.assertIn("pinned", check.detail)
 
+    def test_pinned_notice_must_match_manifest_locale(self):
+        self.configure_changelog()
+        self.fake.pinned_messages[self.CHANNEL_ID] = [
+            {
+                "id": "m1",
+                "content": notice_text("en", "ooc"),
+                "author": {"id": "bot1"},
+            }
+        ]
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "slug": "srv",
+                    "guild_id": "100",
+                    "client_id": "200",
+                    "owner_id": "owner",
+                    "locale": "es",
+                    "changelog_channel_id": self.CHANNEL_ID,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.manifest = load_manifest(self.manifest_path)
+        check = self.by_name(self.run_report())["changelog_dual_mark"]
+        self.assertFalse(check.passed)
+        self.assertIn("pinned", check.detail)
+        self.assertIn("'es'", check.detail)
+
     def test_bad_overwrites_fail_strict_overwrite_audit(self):
         self.configure_changelog()
         self.fake.channel["permission_overwrites"] = [
@@ -494,6 +522,21 @@ class DoctorChangelogTests(DoctorTestBase):
         self.assertIn("@everyone", check.detail)
         self.assertIn("bot1", check.detail)
         self.assertIn("owner", check.detail)
+
+    def test_third_party_overwrite_fails_strict_overwrite_audit(self):
+        self.configure_changelog()
+        self.fake.channel["permission_overwrites"].append(
+            {
+                "id": "third-party-role",
+                "type": 0,
+                "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                "deny": "0",
+            }
+        )
+        check = self.by_name(self.run_report())["changelog_overwrites"]
+        self.assertFalse(check.passed)
+        self.assertIn("third-party-role", check.detail)
+        self.assertIn("type 0", check.detail)
 
     def test_extra_administrator_member_warns_about_overwrite_bypass(self):
         self.configure_changelog()

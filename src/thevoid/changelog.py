@@ -36,13 +36,6 @@ CHANGELOG_BOT_ALLOW = VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
 CHANGELOG_OWNER_ALLOW = VIEW_CHANNEL | READ_MESSAGE_HISTORY
 
 
-def _is_ooc_notice(content: Any, expected: str) -> bool:
-    text = str(content or "").strip()
-    if text == expected:
-        return True
-    return text.lstrip("* ").startswith("[OOC]")
-
-
 def _require_owner_id(manifest: Manifest, guild_id: str, bot_id: str) -> str:
     owner_id = str(manifest.owner_id or "").strip()
     if not owner_id:
@@ -60,13 +53,12 @@ def _require_owner_id(manifest: Manifest, guild_id: str, bot_id: str) -> str:
 
 
 def _changelog_overwrites(
-    overwrites: Any,
     *,
     guild_id: str,
     bot_id: str,
     owner_id: str,
 ) -> list[dict[str, Any]]:
-    updated = normalize_overwrites(overwrites)
+    updated: list[dict[str, Any]] = []
     updated = upsert_overwrite(
         updated,
         guild_id,
@@ -203,7 +195,6 @@ def ensure_changelog_channel(client: Any, manifest: Manifest) -> dict[str, Any]:
     existing = _resolve_existing_channel(client, manifest, guild_id)
     if existing is None:
         overwrites = _changelog_overwrites(
-            [],
             guild_id=guild_id,
             bot_id=bot_id,
             owner_id=owner_id,
@@ -245,7 +236,6 @@ def ensure_changelog_channel(client: Any, manifest: Manifest) -> dict[str, Any]:
     topic = apply_mark_to_topic(CHANGELOG_MARK, current_topic)
     current_overwrites = existing.get("permission_overwrites") or []
     overwrites = _changelog_overwrites(
-        current_overwrites,
         guild_id=guild_id,
         bot_id=bot_id,
         owner_id=owner_id,
@@ -384,7 +374,7 @@ def audit_changelog_channel(
                     )
                 elif not any(
                     isinstance(message, dict)
-                    and _is_ooc_notice(message.get("content"), expected_notice)
+                    and str(message.get("content") or "").strip() == expected_notice
                     for message in pinned
                 ):
                     dual_mark_issues.append(
@@ -399,6 +389,23 @@ def audit_changelog_channel(
             overwrite_issues.append(str(exc))
             normalized = None
         if normalized is not None:
+            resolved_bot_id = (
+                str(bot_user_id).strip() if bot_user_id is not None else _bot_user_id(client)
+            )
+            allowed_overwrites = {
+                (str(guild_id), 0),
+                (resolved_bot_id, 1),
+            }
+            if owner_id:
+                allowed_overwrites.add((owner_id, 1))
+            for overwrite in normalized:
+                overwrite_key = (str(overwrite["id"]), int(overwrite["type"]))
+                if overwrite_key not in allowed_overwrites:
+                    overwrite_issues.append(
+                        f"unauthorized permission overwrite for id "
+                        f"{overwrite_key[0]} (type {overwrite_key[1]}); #changelog "
+                        "allows only @everyone, the bot and owner_id"
+                    )
             everyone = _overwrite_for(normalized, guild_id, 0)
             if everyone is None:
                 overwrite_issues.append(
@@ -415,9 +422,6 @@ def audit_changelog_channel(
                     overwrite_issues.append(
                         "@everyone has a conflicting VIEW_CHANNEL allow"
                     )
-            resolved_bot_id = (
-                str(bot_user_id).strip() if bot_user_id is not None else _bot_user_id(client)
-            )
             bot_overwrite = _overwrite_for(normalized, resolved_bot_id, 1)
             if bot_overwrite is None:
                 overwrite_issues.append(

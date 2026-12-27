@@ -11,6 +11,7 @@ from thevoid.config import (
     inspect_credentials,
     load_credentials,
     load_manifest,
+    persist_manifest_changelog_channel_id,
 )
 
 
@@ -141,6 +142,54 @@ class ManifestTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ConfigError, "changelog_channel_id"):
                     load_manifest(path)
+
+    def test_persist_changelog_channel_id_returns_false_when_unchanged(self):
+        path = self.write_manifest(
+            {"slug": "s", "changelog_channel_id": "123456789012345678"}
+        )
+        manifest = load_manifest(path)
+        before = path.read_text(encoding="utf-8")
+        self.assertFalse(
+            persist_manifest_changelog_channel_id(manifest, "123456789012345678")
+        )
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_persist_changelog_channel_id_writes_snowflake(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        self.assertTrue(
+            persist_manifest_changelog_channel_id(manifest, "123456789012345678")
+        )
+        self.assertEqual(
+            load_manifest(path).changelog_channel_id, "123456789012345678"
+        )
+
+    def test_persist_changelog_channel_id_rejects_none_invalid_and_bool(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        for bad_value in (None, "", "not-a-snowflake", "123abc", True, False, 1.5):
+            with self.subTest(bad_value=bad_value):
+                with self.assertRaisesRegex(ConfigError, "snowflake"):
+                    persist_manifest_changelog_channel_id(manifest, bad_value)
+        self.assertNotIn(
+            "changelog_channel_id",
+            json.loads(path.read_text(encoding="utf-8")),
+        )
+
+    def test_persist_changelog_channel_id_guards_against_secrets(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["bot_token"] = "super-secret-value"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        with self.assertRaises(ConfigError) as ctx:
+            persist_manifest_changelog_channel_id(manifest, "123456789012345678")
+        self.assertIn("must not contain secrets", str(ctx.exception))
+        self.assertNotIn("super-secret-value", str(ctx.exception))
+        self.assertNotIn(
+            "changelog_channel_id",
+            json.loads(path.read_text(encoding="utf-8")),
+        )
 
     def test_ranks_rejects_invalid_shape_keys_and_values(self):
         cases = [

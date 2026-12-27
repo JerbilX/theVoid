@@ -226,6 +226,47 @@ class ChangelogEnsureTests(unittest.TestCase):
         self.assertEqual(len(client.modified), 1)
         self.assertEqual(len(client.messages), 1)
 
+    def test_normalization_removes_third_party_overwrites(self):
+        client = FakeChangelogClient(
+            channels=[
+                {
+                    "id": "900000000000000005",
+                    "guild_id": "100",
+                    "name": "changelog",
+                    "type": 0,
+                    "topic": "[OOC]",
+                    "permission_overwrites": [
+                        {"id": "100", "type": 0, "allow": "0", "deny": str(VIEW_CHANNEL)},
+                        {
+                            "id": "third-party-role",
+                            "type": 0,
+                            "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                            "deny": "0",
+                        },
+                        {
+                            "id": "third-party-user",
+                            "type": 1,
+                            "allow": str(VIEW_CHANNEL),
+                            "deny": "0",
+                        },
+                    ],
+                }
+            ]
+        )
+        result = ensure_changelog_channel(
+            client, make_manifest(changelog_channel_id="900000000000000005")
+        )
+        self.assertEqual(result["action"], "updated")
+        self.assertEqual(len(client.modified), 1)
+        overwrites = client.modified[0][1]["permission_overwrites"]
+        keys = {(str(item["id"]), int(item["type"])) for item in overwrites}
+        self.assertEqual(
+            keys,
+            {("100", 0), ("bot1", 1), ("owner1", 1)},
+        )
+        self.assertIsNone(overwrite_for(overwrites, "third-party-role", 0))
+        self.assertIsNone(overwrite_for(overwrites, "third-party-user", 1))
+
     def test_finds_existing_changelog_by_name_when_id_not_configured(self):
         client = FakeChangelogClient(
             channels=[
