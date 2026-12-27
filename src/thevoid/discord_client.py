@@ -439,6 +439,39 @@ class DiscordClient:
     def create_channel(self, guild_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", f"/guilds/{guild_id}/channels", payload=payload)
 
+    def create_forum_thread(
+        self,
+        channel_id: str,
+        *,
+        name: str,
+        content: str,
+        applied_tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("forum thread name must be a non-empty string")
+        if len(name) > 100:
+            raise ValueError(
+                f"forum thread name exceeds Discord's 100-character limit ({len(name)} chars)"
+            )
+        validated_content = _validate_message_content(content)
+        thread_payload: dict[str, Any] = {
+            "name": name,
+            "message": {"content": validated_content},
+        }
+        if applied_tags is not None:
+            if not isinstance(applied_tags, (list, tuple)):
+                raise ValueError("applied_tags must be a list of snowflake strings")
+            tags = [
+                _require_nonempty_str(tag, "applied_tags entry")
+                for tag in applied_tags
+            ]
+            if tags:
+                thread_payload["applied_tags"] = tags
+        return self.request(
+            "POST", f"/channels/{channel_id}/threads", payload=thread_payload
+        )
+
     def modify_channel(self, channel_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not payload:
             raise ValueError("modify_channel requires at least one field")

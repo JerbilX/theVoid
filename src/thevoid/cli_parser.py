@@ -113,6 +113,34 @@ def register_subparsers(subparsers: Any) -> None:
     channel_copy.add_argument("--dry-run", action="store_true")
     channel_copy.add_argument("--json", action="store_true", dest="json_output")
 
+    channel_migrate_forum = channel_sub.add_parser(
+        "migrate-forum",
+        help="migrate a text channel to a Guild Forum with tags, threads and archive",
+    )
+    channel_migrate_forum.add_argument(
+        "--source",
+        "--source-channel",
+        "--channel",
+        "--channel-id",
+        dest="source_channel_id",
+        required=True,
+    )
+    channel_migrate_forum.add_argument(
+        "--target", "--target-channel", dest="target_channel_id", default=None
+    )
+    channel_migrate_forum.add_argument("--name", default=None)
+    channel_migrate_forum.add_argument(
+        "--category", "--category-id", dest="category", default=None
+    )
+    channel_migrate_forum.add_argument("--mark", "--kind", dest="mark", default=None)
+    channel_migrate_forum.add_argument("--layout", default="1")
+    channel_migrate_forum.add_argument("--sort", default="1")
+    channel_migrate_forum.add_argument(
+        "--admin-role", dest="admin_role", default=None
+    )
+    channel_migrate_forum.add_argument("--dry-run", action="store_true")
+    channel_migrate_forum.add_argument("--json", action="store_true", dest="json_output")
+
     channel_delete = channel_sub.add_parser(
         "delete", help="delete a managed channel/category with explicit confirmation"
     )
