@@ -4,6 +4,7 @@ import argparse
 import json
 from typing import Any, Callable, Sequence
 
+from thevoid.changelog import ensure_changelog_channel
 from thevoid.channels import (
     copy_channel_messages,
     create_managed_channel,
@@ -16,7 +17,7 @@ from thevoid.channels import (
     set_channel_read_only,
 )
 from thevoid.commands import require_guild_id
-from thevoid.config import ConfigError
+from thevoid.config import ConfigError, persist_manifest_changelog_channel_id
 from thevoid.maintenance import (
     MaintenanceError,
     disable_maintenance,
@@ -86,6 +87,25 @@ def _split_ids(values: Sequence[str]) -> list[str]:
             if stripped:
                 result.append(stripped)
     return result
+
+
+def _handle_changelog(
+    args: argparse.Namespace,
+    api_client: Callable[[str | None], tuple[Any, Any, Any]],
+) -> int:
+    if args.changelog_action != "ensure":
+        raise ConfigError("changelog requires an action: ensure")
+    manifest, _, client = api_client(args.manifest)
+    result = ensure_changelog_channel(client, manifest)
+    persist_manifest_changelog_channel_id(manifest, result["channel_id"])
+    if args.json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"changelog channel {result['channel_id']} "
+            f"(#{result['name']}): {result['action']}"
+        )
+    return 0
 
 
 def _handle_channel(

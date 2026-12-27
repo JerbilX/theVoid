@@ -38,6 +38,7 @@ class Manifest:
     name: str | None = None
     enabled_commands: tuple[str, ...] = ()
     ranks: Mapping[str, str] = field(default_factory=dict)
+    changelog_channel_id: str | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
@@ -172,6 +173,26 @@ def _parse_ranks(raw: dict[str, Any], manifest_path: Path) -> dict[str, str]:
     return ranks
 
 
+def _parse_snowflake_field(
+    raw: dict[str, Any], key: str, manifest_path: Path
+) -> str | None:
+    if key not in raw or raw[key] is None:
+        return None
+    value = raw[key]
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ConfigError(
+            f"manifest {manifest_path} field '{key}' must be a Discord snowflake "
+            f"string, got {type(value).__name__}"
+        )
+    text = str(value).strip()
+    if not text or not _SNOWFLAKE_RE.match(text):
+        raise ConfigError(
+            f"manifest {manifest_path} field '{key}' must be a Discord snowflake "
+            f"string (digits), got {value!r}"
+        )
+    return text
+
+
 def load_manifest(path: str | Path) -> Manifest:
     manifest_path = Path(path)
     if not manifest_path.exists():
@@ -233,6 +254,9 @@ def load_manifest(path: str | Path) -> Manifest:
 
     enabled_commands = _parse_enabled_commands(raw, manifest_path)
     ranks = _parse_ranks(raw, manifest_path)
+    changelog_channel_id = _parse_snowflake_field(
+        raw, "changelog_channel_id", manifest_path
+    )
 
     return Manifest(
         path=manifest_path,
@@ -246,6 +270,7 @@ def load_manifest(path: str | Path) -> Manifest:
         name=name_value,
         enabled_commands=enabled_commands,
         ranks=ranks,
+        changelog_channel_id=changelog_channel_id,
         raw=raw,
     )
 
@@ -379,10 +404,7 @@ def inspect_credentials(path: str | Path) -> dict[str, Any]:
     return info
 
 
-def persist_manifest_ranks(
-    manifest: Manifest, resolved_ranks: Mapping[str, str | None]
-) -> bool:
-    manifest_path = Path(manifest.path)
+def _load_raw_manifest_for_update(manifest_path: Path) -> dict[str, Any]:
     if not manifest_path.exists():
         raise ConfigError(f"manifest not found: {manifest_path}")
     try:
@@ -399,6 +421,42 @@ def persist_manifest_ranks(
             f"manifest {manifest_path} must not contain secrets; offending fields: "
             f"{', '.join(secret_keys)}. Store secrets in {config_dir()}/<slug>.env (0600)."
         )
+    return raw
+
+
+def _write_manifest_raw(manifest_path: Path, raw: dict[str, Any]) -> None:
+    serialized = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=manifest_path.parent,
+            prefix=f".{manifest_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, manifest_path)
+        tmp_path = None
+    except OSError as exc:
+        raise ConfigError(f"manifest {manifest_path} could not be updated: {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def persist_manifest_ranks(
+    manifest: Manifest, resolved_ranks: Mapping[str, str | None]
+) -> bool:
+    manifest_path = Path(manifest.path)
+    raw = _load_raw_manifest_for_update(manifest_path)
     existing_ranks = raw.get("ranks")
     if existing_ranks is None:
         updated_ranks: dict[str, str] = {}
@@ -427,31 +485,27 @@ def persist_manifest_ranks(
     if not changed:
         return False
     raw["ranks"] = updated_ranks
-    serialized = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=manifest_path.parent,
-            prefix=f".{manifest_path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(serialized)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, manifest_path)
-        tmp_path = None
-    except OSError as exc:
-        raise ConfigError(f"manifest {manifest_path} could not be updated: {exc}") from exc
-    finally:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+    _write_manifest_raw(manifest_path, raw)
+    return True
+
+
+def persist_manifest_changelog_channel_id(
+    manifest: Manifest, channel_id: str | None
+) -> bool:
+    manifest_path = Path(manifest.path)
+    if channel_id is None:
+        raise ConfigError("changelog channel id must be a Discord snowflake string")
+    channel_text = str(channel_id).strip()
+    if not channel_text or not _SNOWFLAKE_RE.match(channel_text):
+        raise ConfigError(
+            f"changelog channel id must be a Discord snowflake string (digits), "
+            f"got {channel_id!r}"
+        )
+    raw = _load_raw_manifest_for_update(manifest_path)
+    if raw.get("changelog_channel_id") == channel_text:
+        return False
+    raw["changelog_channel_id"] = channel_text
+    _write_manifest_raw(manifest_path, raw)
     return True
 
 

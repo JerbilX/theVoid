@@ -343,6 +343,15 @@ def register_subparsers(subparsers: Any) -> None:
     init_parser.add_argument("--migrate-env", dest="migrate_env", default=None)
     init_parser.add_argument("--skip-mirror", dest="skip_mirror", action="store_true")
 
+    changelog_parser = subparsers.add_parser(
+        "changelog", help="manage the private #changelog channel"
+    )
+    changelog_sub = changelog_parser.add_subparsers(dest="changelog_action")
+    changelog_ensure = changelog_sub.add_parser(
+        "ensure", help="create or normalize the private [OOC] #changelog channel"
+    )
+    changelog_ensure.add_argument("--json", action="store_true", dest="json_output")
+
     subparsers.add_parser("sync", help="extract [IC] messages (never fetching [OOC] channels)")
 
     commands_parser = subparsers.add_parser(

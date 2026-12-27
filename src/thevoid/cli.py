@@ -69,7 +69,12 @@ from thevoid.slash_commands import (
 )
 from thevoid.snapshot import build_snapshot, write_snapshot
 from thevoid.sync import SyncError, mirror_sync, run_sync
-from thevoid.cli_handlers import _handle_channel, _handle_maintenance, _split_ids
+from thevoid.cli_handlers import (
+    _handle_changelog,
+    _handle_channel,
+    _handle_maintenance,
+    _split_ids,
+)
 from thevoid.cli_parser import register_subparsers
 
 
@@ -563,6 +568,9 @@ def _dispatch(args: argparse.Namespace) -> int:
             profile = get_bot_profile(client, guild_id)
         print(render_bot_profile(profile))
         return 0
+
+    if args.command == "changelog":
+        return _handle_changelog(args, _api_client)
 
     if args.command == "channel":
         return _handle_channel(args, _api_client)

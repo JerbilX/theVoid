@@ -118,6 +118,30 @@ class ManifestTests(unittest.TestCase):
             },
         )
 
+    def test_changelog_channel_id_optional_backward_compatible(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        self.assertIsNone(manifest.changelog_channel_id)
+
+    def test_changelog_channel_id_accepts_snowflake_string_or_int(self):
+        path = self.write_manifest(
+            {"slug": "s", "changelog_channel_id": " 123456789012345678 "}
+        )
+        self.assertEqual(
+            load_manifest(path).changelog_channel_id, "123456789012345678"
+        )
+        numeric_path = self.write_manifest({"slug": "s", "changelog_channel_id": 123})
+        self.assertEqual(load_manifest(numeric_path).changelog_channel_id, "123")
+
+    def test_changelog_channel_id_rejects_invalid_values(self):
+        for bad_value in ("", "   ", "not-a-snowflake", "123abc", True, 1.5, [], {}):
+            with self.subTest(bad_value=bad_value):
+                path = self.write_manifest(
+                    {"slug": "s", "changelog_channel_id": bad_value}
+                )
+                with self.assertRaisesRegex(ConfigError, "changelog_channel_id"):
+                    load_manifest(path)
+
     def test_ranks_rejects_invalid_shape_keys_and_values(self):
         cases = [
             ["not", "an", "object"],
