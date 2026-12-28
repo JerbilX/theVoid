@@ -452,6 +452,29 @@ class DiscordClient:
     def get_channel(self, channel_id: str) -> dict[str, Any]:
         return self.request("GET", f"/channels/{channel_id}")
 
+    def get_active_guild_threads(self, guild_id: str) -> dict[str, Any]:
+        guild_id = _require_nonempty_str(guild_id, "guild_id")
+        return self.request("GET", f"/guilds/{guild_id}/threads/active")
+
+    def get_archived_public_threads(
+        self,
+        channel_id: str,
+        *,
+        before: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        if not 1 <= limit <= 100:
+            raise ValueError(f"limit must be between 1 and 100, got {limit}")
+        query: dict[str, Any] = {"limit": limit}
+        if before is not None:
+            query["before"] = str(before)
+        return self.request(
+            "GET",
+            f"/channels/{channel_id}/threads/archived/public",
+            query=query,
+        )
+
     def create_channel(self, guild_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", f"/guilds/{guild_id}/channels", payload=payload)
 

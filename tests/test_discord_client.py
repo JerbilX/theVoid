@@ -217,6 +217,46 @@ class DiscordClientTests(unittest.TestCase):
             {"username": "both_bot", "avatar": avatar_uri},
         )
 
+    def test_thread_read_endpoints_and_validation(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse({"threads": []}),
+                FakeResponse({"threads": [], "has_more": False}),
+                FakeResponse({"threads": [], "has_more": False}),
+            ]
+        )
+        client = DiscordClient("tok", urlopen=opener)
+        self.assertEqual(client.get_active_guild_threads("guild1"), {"threads": []})
+        self.assertEqual(
+            client.get_archived_public_threads("forum1", limit=50),
+            {"threads": [], "has_more": False},
+        )
+        self.assertEqual(
+            client.get_archived_public_threads(
+                "forum1", before="2024-01-01T00:00:00+00:00", limit=100
+            ),
+            {"threads": [], "has_more": False},
+        )
+        self.assertEqual(
+            opener.requests[0].full_url,
+            "https://discord.com/api/v10/guilds/guild1/threads/active",
+        )
+        self.assertEqual(
+            opener.requests[1].full_url,
+            "https://discord.com/api/v10/channels/forum1/threads/archived/public"
+            "?limit=50",
+        )
+        self.assertIn(
+            "before=2024-01-01T00%3A00%3A00%2B00%3A00",
+            opener.requests[2].full_url,
+        )
+        with self.assertRaises(ValueError):
+            client.get_active_guild_threads("")
+        with self.assertRaises(ValueError):
+            client.get_archived_public_threads("forum1", limit=0)
+        with self.assertRaises(ValueError):
+            client.get_archived_public_threads("forum1", limit=101)
+
     def test_modify_current_user_rejects_invalid_arguments(self):
         opener = FakeUrlopen([])
         client = DiscordClient("tok", urlopen=opener)

@@ -15,6 +15,7 @@ from thevoid.permissions import (
     SEND_MESSAGES,
     VIEW_CHANNEL,
 )
+from thevoid.profile_claim import split_content_blocks
 from thevoid.slash_commands import (
     APPLICATION_COMMAND,
     BOOLEAN,
@@ -26,6 +27,7 @@ from thevoid.slash_commands import (
     EPHEMERAL_FLAG,
     INVITE_OVERWRITE_ALLOW,
     STRING,
+    SUB_COMMAND,
     USER,
     SlashCommandError,
     build_command_schemas,
@@ -139,6 +141,31 @@ class CommandSchemaTests(unittest.TestCase):
                 self.assertEqual(invite_options["channel"]["type"], CHANNEL)
                 self.assertFalse(invite_options["channel"]["required"])
                 self.assertEqual(invite_options["channel"]["channel_types"], [0])
+
+    def test_profile_claim_schema_registers_required_string_option(self):
+        for locale in ("en", "es"):
+            with self.subTest(locale=locale):
+                schemas = build_command_schemas(
+                    locale, enabled_commands=("create", "invite", "profile")
+                )
+                self.assertEqual(
+                    [schema["name"] for schema in schemas],
+                    ["create", "invite", "profile"],
+                )
+                profile = schemas[2]
+                self.assertEqual(profile["type"], CHAT_INPUT)
+                self.assertTrue(profile["description"])
+                self.assertEqual(len(profile["options"]), 1)
+                claim = profile["options"][0]
+                self.assertEqual(claim["name"], "claim")
+                self.assertEqual(claim["type"], SUB_COMMAND)
+                self.assertTrue(claim["description"])
+                self.assertEqual(len(claim["options"]), 1)
+                message_id = claim["options"][0]
+                self.assertEqual(message_id["name"], "message_id")
+                self.assertEqual(message_id["type"], STRING)
+                self.assertTrue(message_id["required"])
+                self.assertTrue(message_id["description"])
 
     def test_custom_template_keys_extend_choices(self):
         schemas = build_command_schemas(
@@ -1061,6 +1088,295 @@ class SlashCommandHandlerTests(unittest.TestCase):
         self.assertEqual(list(gateway.handler_errors), [])
         self.assertEqual(owners["810"], "444")
         self.assertEqual(len(opener.requests), 14)
+
+
+def _profile_interaction(message_id, **kwargs):
+    options = [{"name": "claim", "type": SUB_COMMAND, "options": []}]
+    if message_id is not None:
+        options[0]["options"].append(
+            {"name": "message_id", "type": STRING, "value": message_id}
+        )
+    return _interaction("profile", options, **kwargs)
+
+
+class ProfileClaimInteractionTests(unittest.TestCase):
+    def test_profile_claim_single_block_replies_ephemerally_with_cleaned_content(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),  # defer callback
+                FakeResponse(
+                    [
+                        {
+                            "id": "600",
+                            "guild_id": "100",
+                            "type": 15,
+                            "name": "character-profiles",
+                        }
+                    ]
+                ),  # GET /guilds/100/channels
+                FakeResponse(
+                    {
+                        "id": "700",
+                        "guild_id": "100",
+                        "type": 11,
+                        "parent_id": "600",
+                    }
+                ),  # GET /channels/700
+                FakeResponse(
+                    [
+                        {
+                            "id": "700",
+                            "content": (
+                                "[2024-01-01T10:00:00+00:00] Alicia (@alice):\n"
+                                "Hola 😀\n"
+                                "[attachment] portrait.png: https://cdn.example/portrait.png"
+                            ),
+                        }
+                    ]
+                ),  # GET /channels/700/messages
+                FakeResponse({"content": "ok"}),  # PATCH @original
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(enabled_commands=("profile",)),
+            _profile_interaction("700"),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 5)
+        defer_payload = json.loads(opener.requests[0].data.decode("utf-8"))
+        self.assertEqual(
+            defer_payload,
+            {
+                "type": DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+                "data": {"flags": EPHEMERAL_FLAG},
+            },
+        )
+        final_payload = json.loads(opener.requests[4].data.decode("utf-8"))
+        self.assertEqual(
+            final_payload,
+            {
+                "content": (
+                    "Hola 😀\n"
+                    "[attachment] portrait.png: https://cdn.example/portrait.png"
+                )
+            },
+        )
+
+    def test_profile_claim_multi_block_uses_ephemeral_followups(self):
+        cleaned = "\n".join(["Perfil 😀 https://example.com/a"] * 80)
+        chunks = split_content_blocks(cleaned)
+        self.assertGreater(len(chunks), 1)
+        outcomes = [
+            FakeResponse(b""),
+            FakeResponse(
+                [
+                    {
+                        "id": "600",
+                        "guild_id": "100",
+                        "type": 15,
+                        "name": "character-profiles",
+                    }
+                ]
+            ),
+            FakeResponse(
+                {
+                    "id": "700",
+                    "guild_id": "100",
+                    "type": 11,
+                    "parent_id": "600",
+                }
+            ),
+            FakeResponse(
+                [
+                    {
+                        "id": "700",
+                        "content": (
+                            "[2024-01-01T10:00:00+00:00] Alice:\n" + cleaned
+                        ),
+                    }
+                ]
+            ),
+            FakeResponse({"content": "ok"}),
+        ]
+        outcomes.extend(
+            FakeResponse({"id": f"followup-{index}"})
+            for index in range(1, len(chunks))
+        )
+        opener = FakeUrlopen(outcomes)
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(enabled_commands=("profile",)),
+            _profile_interaction("700"),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 4 + len(chunks))
+        patch_payload = json.loads(opener.requests[4].data.decode("utf-8"))
+        self.assertEqual(patch_payload, {"content": chunks[0]})
+        received = [patch_payload["content"]]
+        for index, request in enumerate(opener.requests[5:], start=1):
+            payload = json.loads(request.data.decode("utf-8"))
+            self.assertEqual(payload["flags"], EPHEMERAL_FLAG)
+            self.assertLessEqual(len(payload["content"]), 2000)
+            received.append(payload["content"])
+            self.assertEqual(
+                request.full_url,
+                f"https://discord.com/api/v10/webhooks/200/{INTERACTION_TOKEN}",
+            )
+        self.assertEqual("".join(received), cleaned)
+        self.assertEqual(received, chunks)
+
+    def test_profile_claim_invalid_or_missing_message_id_replies_immediately(self):
+        cases = (
+            (_profile_interaction("not-a-snowflake"), "Invalid message_id"),
+            (_profile_interaction(None), "message_id"),
+        )
+        for interaction, expected in cases:
+            with self.subTest(expected=expected):
+                opener = FakeUrlopen([FakeResponse(b"")])
+                client = DiscordClient(TOKEN, urlopen=opener)
+                handle_interaction(
+                    client,
+                    _interaction_manifest(enabled_commands=("profile",)),
+                    interaction,
+                    credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+                )
+                self.assertEqual(len(opener.requests), 1)
+                payload = json.loads(opener.requests[0].data.decode("utf-8"))
+                self.assertEqual(payload["type"], CHANNEL_MESSAGE_WITH_SOURCE)
+                self.assertEqual(payload["data"]["flags"], EPHEMERAL_FLAG)
+                self.assertIn(expected, payload["data"]["content"])
+
+    def test_profile_claim_forum_not_found_and_outside_forum_errors(self):
+        forum = {
+            "id": "600",
+            "guild_id": "100",
+            "type": 15,
+            "name": "character-profiles",
+        }
+        scenarios = (
+            (
+                [FakeResponse(b""), FakeResponse([]), FakeResponse({"content": "err"})],
+                3,
+                "character-profiles",
+            ),
+            (
+                [
+                    FakeResponse(b""),
+                    FakeResponse([forum]),
+                    FakeResponse(
+                        {
+                            "id": "700",
+                            "guild_id": "100",
+                            "type": 11,
+                            "parent_id": "999",
+                        }
+                    ),
+                    FakeResponse({"content": "err"}),
+                ],
+                4,
+                "character-profiles",
+            ),
+        )
+        for outcomes, expected_requests, expected_text in scenarios:
+            with self.subTest(expected_requests=expected_requests):
+                opener = FakeUrlopen(outcomes)
+                client = DiscordClient(TOKEN, urlopen=opener)
+                handle_interaction(
+                    client,
+                    _interaction_manifest(enabled_commands=("profile",)),
+                    _profile_interaction("700"),
+                    credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+                )
+                self.assertEqual(len(opener.requests), expected_requests)
+                final_payload = json.loads(
+                    opener.requests[-1].data.decode("utf-8")
+                )
+                self.assertIn(expected_text, final_payload["content"])
+
+    def test_profile_claim_not_found_and_access_denied_errors(self):
+        forum = {
+            "id": "600",
+            "guild_id": "100",
+            "type": 15,
+            "name": "character-profiles",
+        }
+        not_found = make_http_error(
+            "https://discord.com/api/v10/channels/700",
+            404,
+            "Not Found",
+            body=json.dumps({"message": "Unknown Channel"}).encode("utf-8"),
+        )
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),
+                FakeResponse([forum]),
+                not_found,
+                FakeResponse({"threads": []}),
+                FakeResponse({"threads": [], "has_more": False}),
+                FakeResponse({"content": "err"}),
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(enabled_commands=("profile",)),
+            _profile_interaction("700"),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 6)
+        final_payload = json.loads(opener.requests[-1].data.decode("utf-8"))
+        self.assertIn("700", final_payload["content"])
+        self.assertIn("character-profiles", final_payload["content"])
+
+        forbidden = make_http_error(
+            "https://discord.com/api/v10/channels/700",
+            403,
+            "Forbidden",
+            body=json.dumps(
+                {
+                    "message": (
+                        f"Missing Access for {TOKEN} and {INTERACTION_TOKEN}"
+                    ),
+                    "code": 50001,
+                }
+            ).encode("utf-8"),
+        )
+        opener = FakeUrlopen(
+            [
+                FakeResponse(b""),
+                FakeResponse([forum]),
+                forbidden,
+                FakeResponse({"content": "err"}),
+            ]
+        )
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(enabled_commands=("profile",)),
+            _profile_interaction("700"),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 4)
+        final_payload = json.loads(opener.requests[-1].data.decode("utf-8"))
+        self.assertIn("permissions", final_payload["content"])
+        self.assertNotIn(TOKEN, final_payload["content"])
+        self.assertNotIn(INTERACTION_TOKEN, final_payload["content"])
+
+    def test_profile_command_respects_enabled_commands_fail_closed(self):
+        opener = FakeUrlopen([FakeResponse(b"")])
+        client = DiscordClient(TOKEN, urlopen=opener)
+        handle_interaction(
+            client,
+            _interaction_manifest(enabled_commands=("create",)),
+            _profile_interaction("700"),
+            credentials=SimpleNamespace(bot_token=TOKEN, client_id="200"),
+        )
+        self.assertEqual(len(opener.requests), 1)
+        payload = json.loads(opener.requests[0].data.decode("utf-8"))
+        self.assertIn("disabled", payload["data"]["content"])
 
 
 if __name__ == "__main__":

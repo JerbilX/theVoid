@@ -1,6 +1,6 @@
 # Daemon Hosting Guide (`theVoid daemon`)
 
-This guide explains how to build, configure, and run the optional `theVoid` Gateway v10 daemon (`ADR-0004`) to serve live player-facing Slash Commands (`/create`, `/invite`).
+This guide explains how to build, configure, and run the optional `theVoid` Gateway v10 daemon (`ADR-0004`) to serve live player-facing Slash Commands (`/create`, `/invite`, `/profile claim`).
 
 > **Deployment boundary (`ADR-0004`):** This repository ships a portable, host-agnostic container image and generic configuration examples. Host-specific stacks, volume paths, and supervision live in your infrastructure repository (for example, `homelab-infra`), never in `theVoid`.
 
@@ -35,7 +35,7 @@ Never pass `DISCORD_BOT_TOKEN` as a CLI flag, bake it into a Docker image, or pl
 
 ### Optional Manifest Settings for Slash Commands
 
-Slash Commands are **disabled by default (fail-closed)**. To enable `/create` and/or `/invite` for a specific guild, declare them explicitly in `enabled_commands` (defaults to `[]`). To place channels created by `/create` inside a specific Discord category, set `category_id` (or `rp_category_id`) in `.thevoid.json`:
+Slash Commands are **disabled by default (fail-closed)**. To enable `/create`, `/invite`, and/or `/profile claim` for a specific guild, declare them explicitly in `enabled_commands` (defaults to `[]`). To place channels created by `/create` inside a specific Discord category, set `category_id` (or `rp_category_id`) in `.thevoid.json`:
 
 ```json
 {
@@ -45,11 +45,11 @@ Slash Commands are **disabled by default (fail-closed)**. To enable `/create` an
   "owner_id": "<OWNER_USER_ID>",
   "locale": "en",
   "category_id": "<RP_CATEGORY_ID>",
-  "enabled_commands": ["create", "invite"]
+  "enabled_commands": ["create", "invite", "profile"]
 }
 ```
 
-When `enabled_commands` is omitted or `[]`, `theVoid commands sync` sends `[]` to clear previously registered guild commands, and the daemon rejects incoming `/create` or `/invite` interactions with an ephemeral response (`flags: 64`) without modifying channels or permissions. Allowed command names are `"create"` and `"invite"`; invalid types or unknown names fail loudly when loading `.thevoid.json` or syncing.
+When `enabled_commands` is omitted or `[]`, `theVoid commands sync` sends `[]` to clear previously registered guild commands, and the daemon rejects incoming `/create`, `/invite`, or `/profile claim` interactions with an ephemeral response (`flags: 64`) without modifying channels or permissions. Allowed command names are `"create"`, `"invite"`, and `"profile"`; invalid types or unknown names fail loudly when loading `.thevoid.json` or syncing.
 
 ## Step 1: Register Slash Commands (Declarative Sync)
 

@@ -29,7 +29,7 @@ pip install -e '.[daemon]'
 2. Run `theVoid status --json` to inspect existing manifests, credentials, and mirror status.
 3. Bootstrap a server with `theVoid init`, verify with `theVoid doctor`, and manage bot identity with `theVoid bot-profile`.
 4. Operate channels, restricted room access, and `[IC]` mirrors via `theVoid channel`, `theVoid access`, `theVoid sync`, and `theVoid mirror-sync`.
-5. Register guild-scoped `/create` and `/invite` Slash Commands (localized from the manifest `locale`, `en`/`es`) with `theVoid commands sync [--client-id <application-id>]` (bulk overwrite, safe to re-run).
+5. Register guild-scoped `/create`, `/invite`, and `/profile claim` Slash Commands (localized from the manifest `locale`, `en`/`es`) with `theVoid commands sync [--client-id <application-id>]` (bulk overwrite, safe to re-run).
 6. Run the optional live Gateway runtime (requires `theVoid[daemon]`) with `theVoid daemon`; it reuses the same manifest and `0600` credential file and traps `SIGTERM`/`SIGINT` for a clean shutdown.
 
 ## Documentation
