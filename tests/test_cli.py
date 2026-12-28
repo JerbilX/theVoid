@@ -310,6 +310,8 @@ class DaemonTests(TempWorkspace):
         class FakeClient:
             def __init__(self, token):
                 self.token = token
+                self.channels = []
+                self.threads = []
 
             def bulk_overwrite_guild_commands(self, application_id, guild_id, commands):
                 calls.append((application_id, guild_id, commands))
@@ -317,6 +319,45 @@ class DaemonTests(TempWorkspace):
                 if sync_error is not None:
                     raise sync_error
                 return commands
+
+            def get_current_user(self):
+                return {"id": "bot1"}
+
+            def get_guild_channels(self, guild_id):
+                return list(self.channels)
+
+            def create_channel(self, guild_id, payload):
+                channel = {
+                    "id": "900000000000000001",
+                    "guild_id": guild_id,
+                    **payload,
+                }
+                self.channels.append(channel)
+                return dict(channel)
+
+            def modify_channel(self, channel_id, payload):
+                return {"id": channel_id, **payload}
+
+            def get_active_guild_threads(self, guild_id):
+                return {"threads": list(self.threads)}
+
+            def get_archived_public_threads(self, channel_id, *, before=None, limit=100):
+                return {"threads": [], "has_more": False}
+
+            def create_forum_thread(self, channel_id, *, name, content, applied_tags=None):
+                thread = {
+                    "id": str(5000 + len(self.threads)),
+                    "guild_id": "100",
+                    "parent_id": channel_id,
+                    "type": 11,
+                    "name": name,
+                    "thread_metadata": {"archived": False},
+                }
+                self.threads.append(thread)
+                return dict(thread)
+
+            def edit_message(self, channel_id, message_id, content):
+                return {"id": message_id, "channel_id": channel_id, "content": content}
 
         class FakeGateway:
             def __init__(self, client, bot_token):
@@ -530,10 +571,51 @@ class CommandsSyncCliTests(TempWorkspace):
         class FakeClient:
             def __init__(self, token):
                 self.token = token
+                self.channels = []
+                self.threads = []
 
             def bulk_overwrite_guild_commands(self, application_id, guild_id, commands):
                 calls.append((application_id, guild_id, commands))
                 return commands
+
+            def get_current_user(self):
+                return {"id": "bot1"}
+
+            def get_guild_channels(self, guild_id):
+                return list(self.channels)
+
+            def create_channel(self, guild_id, payload):
+                channel = {
+                    "id": "900000000000000001",
+                    "guild_id": guild_id,
+                    **payload,
+                }
+                self.channels.append(channel)
+                return dict(channel)
+
+            def modify_channel(self, channel_id, payload):
+                return {"id": channel_id, **payload}
+
+            def get_active_guild_threads(self, guild_id):
+                return {"threads": list(self.threads)}
+
+            def get_archived_public_threads(self, channel_id, *, before=None, limit=100):
+                return {"threads": [], "has_more": False}
+
+            def create_forum_thread(self, channel_id, *, name, content, applied_tags=None):
+                thread = {
+                    "id": str(7000 + len(self.threads)),
+                    "guild_id": "100",
+                    "parent_id": channel_id,
+                    "type": 11,
+                    "name": name,
+                    "thread_metadata": {"archived": False},
+                }
+                self.threads.append(thread)
+                return dict(thread)
+
+            def edit_message(self, channel_id, message_id, content):
+                return {"id": message_id, "channel_id": channel_id, "content": content}
 
         patcher = mock.patch("thevoid.cli.DiscordClient", FakeClient)
         patcher.start()
