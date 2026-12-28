@@ -189,6 +189,11 @@ def run_sync(manifest: Manifest, client: Any) -> SyncResult:
         channel_id = str(channel.get("id", "")).strip()
         if not channel_id:
             raise SyncError(f"guild channel entry has no id: {channel!r}")
+        if manifest.changelog_channel_id and channel_id == str(
+            manifest.changelog_channel_id
+        ):
+            # ADR-0002: the private #changelog channel is never mirrored.
+            continue
         try:
             channel_type = int(channel.get("type", 0) or 0)
         except (TypeError, ValueError) as exc:

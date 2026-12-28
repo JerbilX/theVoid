@@ -12,6 +12,26 @@ from thevoid import __version__
 API_BASE = "https://discord.com/api/v10"
 USER_AGENT = f"DiscordBot (theVoid, {__version__})"
 
+
+def _require_nonempty_str(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    return value
+
+
+MESSAGE_CONTENT_LIMIT = 2000
+
+
+def _validate_message_content(content: Any) -> str:
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("message content must be a non-empty string")
+    if len(content) > MESSAGE_CONTENT_LIMIT:
+        raise ValueError(
+            f"message content exceeds Discord's {MESSAGE_CONTENT_LIMIT}-character "
+            f"limit ({len(content)} chars)"
+        )
+    return content
+
 _STATUS_HINTS = {
     401: "bot token rejected; verify DISCORD_BOT_TOKEN (docs/DISCORD_BOT_SETUP.md §1 Application Basics)",
     403: (
@@ -141,7 +161,7 @@ class DiscordClient:
         method: str,
         path: str,
         *,
-        payload: dict[str, Any] | None = None,
+        payload: dict[str, Any] | list[Any] | None = None,
         query: dict[str, Any] | None = None,
         auth: bool = True,
     ) -> Any:
@@ -219,13 +239,137 @@ class DiscordClient:
     def get_current_user(self) -> dict[str, Any]:
         return self.request("GET", "/users/@me")
 
-    def modify_current_user(self, username: str) -> dict[str, Any]:
-        if not username or not username.strip():
-            raise ValueError("username must be a non-empty string")
-        return self.request("PATCH", "/users/@me", payload={"username": username})
+    def modify_current_user(
+        self,
+        username: str | None = None,
+        *,
+        avatar: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if username is not None:
+            if not username.strip():
+                raise ValueError("username must be a non-empty string")
+            payload["username"] = username
+        if avatar is not None:
+            if not isinstance(avatar, str) or not avatar.startswith("data:image/"):
+                raise ValueError(
+                    "avatar must be a data:image/<mime>;base64,... Data URI string"
+                )
+            payload["avatar"] = avatar
+        if not payload:
+            raise ValueError("modify_current_user requires username or avatar")
+        return self.request("PATCH", "/users/@me", payload=payload)
 
     def get_current_application(self) -> dict[str, Any]:
         return self.request("GET", "/applications/@me")
+
+    def _sanitize_interaction_error(self, exc: DiscordAPIError, token: str) -> DiscordAPIError:
+        def scrub(value: str | None) -> str | None:
+            if value is None or not token:
+                return value
+            return value.replace(token, "[redacted]")
+
+        return DiscordAPIError(
+            scrub(exc.message) or "Discord API request failed",
+            status=exc.status,
+            code=exc.code,
+            method=exc.method,
+            path=scrub(exc.path),
+        )
+
+    def bulk_overwrite_guild_commands(
+        self,
+        application_id: str,
+        guild_id: str,
+        commands: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        application_id = _require_nonempty_str(application_id, "application_id")
+        guild_id = _require_nonempty_str(guild_id, "guild_id")
+        if not isinstance(commands, list):
+            raise ValueError("commands must be a list")
+        if any(not isinstance(command, dict) for command in commands):
+            raise ValueError("commands entries must be JSON objects")
+        path = f"/applications/{application_id}/guilds/{guild_id}/commands"
+        response = self.request("PUT", path, payload=commands)
+        if not isinstance(response, list):
+            raise DiscordAPIError(
+                "guild commands response must be a JSON array",
+                method="PUT",
+                path=path,
+            )
+        return response
+
+    def create_interaction_response(
+        self,
+        interaction_id: str,
+        interaction_token: str,
+        payload: dict[str, Any],
+    ) -> Any:
+        interaction_id = _require_nonempty_str(interaction_id, "interaction_id")
+        interaction_token = _require_nonempty_str(interaction_token, "interaction_token")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("interaction response payload must be a non-empty JSON object")
+        path = f"/interactions/{interaction_id}/{interaction_token}/callback"
+        try:
+            return self.request("POST", path, payload=payload, auth=False)
+        except DiscordAPIError as exc:
+            raise self._sanitize_interaction_error(exc, interaction_token) from None
+
+    def edit_original_interaction_response(
+        self,
+        application_id: str,
+        interaction_token: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        application_id = _require_nonempty_str(application_id, "application_id")
+        interaction_token = _require_nonempty_str(interaction_token, "interaction_token")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("original interaction response payload must be a non-empty JSON object")
+        path = f"/webhooks/{application_id}/{interaction_token}/messages/@original"
+        try:
+            response = self.request("PATCH", path, payload=payload, auth=False)
+        except DiscordAPIError as exc:
+            raise self._sanitize_interaction_error(exc, interaction_token) from None
+        if not isinstance(response, dict):
+            raise DiscordAPIError(
+                "original interaction response must be a JSON object",
+                method="PATCH",
+                path=path.replace(interaction_token, "[redacted]"),
+            )
+        return response
+
+    def create_followup_message(
+        self,
+        application_id: str,
+        interaction_token: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        application_id = _require_nonempty_str(application_id, "application_id")
+        interaction_token = _require_nonempty_str(interaction_token, "interaction_token")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("interaction follow-up payload must be a non-empty JSON object")
+        path = f"/webhooks/{application_id}/{interaction_token}"
+        try:
+            response = self.request("POST", path, payload=payload, auth=False)
+        except DiscordAPIError as exc:
+            raise self._sanitize_interaction_error(exc, interaction_token) from None
+        if not isinstance(response, dict):
+            raise DiscordAPIError(
+                "interaction follow-up response must be a JSON object",
+                method="POST",
+                path=path.replace(interaction_token, "[redacted]"),
+            )
+        return response
+
+    def get_gateway_bot(self) -> dict[str, Any]:
+        response = self.request("GET", "/gateway/bot")
+        if not isinstance(response, dict):
+            raise DiscordAPIError(
+                "gateway bot response must be a JSON object",
+                method="GET",
+                path="/gateway/bot",
+            )
+        return response
 
     def modify_current_application(
         self,
@@ -250,14 +394,26 @@ class DiscordClient:
     def get_guild_roles(self, guild_id: str) -> list[dict[str, Any]]:
         return self.request("GET", f"/guilds/{guild_id}/roles")
 
+    def create_guild_role(self, guild_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        guild_id = _require_nonempty_str(guild_id, "guild_id")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("create_guild_role requires a non-empty payload")
+        return self.request("POST", f"/guilds/{guild_id}/roles", payload=payload)
+
+    def modify_guild_role(
+        self, guild_id: str, role_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        guild_id = _require_nonempty_str(guild_id, "guild_id")
+        role_id = _require_nonempty_str(role_id, "role_id")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("modify_guild_role requires a non-empty payload")
+        return self.request("PATCH", f"/guilds/{guild_id}/roles/{role_id}", payload=payload)
+
     def get_guild_channels(self, guild_id: str) -> list[dict[str, Any]]:
         return self.request("GET", f"/guilds/{guild_id}/channels")
 
     def get_guild_member(self, guild_id: str, user_id: str) -> dict[str, Any]:
         return self.request("GET", f"/guilds/{guild_id}/members/{user_id}")
-
-    def get_current_member(self, guild_id: str) -> dict[str, Any]:
-        return self.get_guild_member(guild_id, "@me")
 
     def modify_current_member(self, guild_id: str, nick: str) -> dict[str, Any]:
         if nick is None:
@@ -299,6 +455,39 @@ class DiscordClient:
     def create_channel(self, guild_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", f"/guilds/{guild_id}/channels", payload=payload)
 
+    def create_forum_thread(
+        self,
+        channel_id: str,
+        *,
+        name: str,
+        content: str,
+        applied_tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("forum thread name must be a non-empty string")
+        if len(name) > 100:
+            raise ValueError(
+                f"forum thread name exceeds Discord's 100-character limit ({len(name)} chars)"
+            )
+        validated_content = _validate_message_content(content)
+        thread_payload: dict[str, Any] = {
+            "name": name,
+            "message": {"content": validated_content},
+        }
+        if applied_tags is not None:
+            if not isinstance(applied_tags, (list, tuple)):
+                raise ValueError("applied_tags must be a list of snowflake strings")
+            tags = [
+                _require_nonempty_str(tag, "applied_tags entry")
+                for tag in applied_tags
+            ]
+            if tags:
+                thread_payload["applied_tags"] = tags
+        return self.request(
+            "POST", f"/channels/{channel_id}/threads", payload=thread_payload
+        )
+
     def modify_channel(self, channel_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not payload:
             raise ValueError("modify_channel requires at least one field")
@@ -308,16 +497,43 @@ class DiscordClient:
         return self.request("DELETE", f"/channels/{channel_id}")
 
     def create_message(self, channel_id: str, content: str) -> dict[str, Any]:
-        if not content:
-            raise ValueError("message content must be non-empty")
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        content = _validate_message_content(content)
         return self.request(
             "POST", f"/channels/{channel_id}/messages", payload={"content": content}
         )
 
+    def edit_message(
+        self, channel_id: str, message_id: str, content: str
+    ) -> dict[str, Any]:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        message_id = _require_nonempty_str(message_id, "message_id")
+        content = _validate_message_content(content)
+        return self.request(
+            "PATCH",
+            f"/channels/{channel_id}/messages/{message_id}",
+            payload={"content": content},
+        )
+
+    def delete_message(self, channel_id: str, message_id: str) -> None:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        message_id = _require_nonempty_str(message_id, "message_id")
+        return self.request(
+            "DELETE", f"/channels/{channel_id}/messages/{message_id}"
+        )
+
     def pin_message(self, channel_id: str, message_id: str) -> None:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        message_id = _require_nonempty_str(message_id, "message_id")
         return self.request("PUT", f"/channels/{channel_id}/pins/{message_id}")
 
+    def unpin_message(self, channel_id: str, message_id: str) -> None:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
+        message_id = _require_nonempty_str(message_id, "message_id")
+        return self.request("DELETE", f"/channels/{channel_id}/pins/{message_id}")
+
     def get_pinned_messages(self, channel_id: str) -> list[dict[str, Any]]:
+        channel_id = _require_nonempty_str(channel_id, "channel_id")
         return self.request("GET", f"/channels/{channel_id}/pins")
 
     def get_messages(

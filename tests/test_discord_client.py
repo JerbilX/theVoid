@@ -122,6 +122,26 @@ class DiscordClientTests(unittest.TestCase):
         self.assertEqual([m["user"]["id"] for m in members], ["1", "2", "3"])
         self.assertIn("after=2", opener.requests[1].full_url)
 
+    def test_create_and_modify_guild_role_endpoints(self):
+        opener = FakeUrlopen(
+            [
+                FakeResponse({"id": "55", "name": "initiate", "permissions": "0"}),
+                FakeResponse({"id": "55", "name": "initiate", "permissions": "0"}),
+            ]
+        )
+        client = DiscordClient("tok", urlopen=opener)
+        created = client.create_guild_role("guild1", {"name": "initiate", "permissions": "0"})
+        self.assertEqual(created["id"], "55")
+        client.modify_guild_role("guild1", "55", {"permissions": "0"})
+        posts = opener.requests[0]
+        patches = opener.requests[1]
+        self.assertEqual(posts.get_method(), "POST")
+        self.assertEqual(posts.full_url, "https://discord.com/api/v10/guilds/guild1/roles")
+        self.assertEqual(patches.get_method(), "PATCH")
+        self.assertEqual(
+            patches.full_url, "https://discord.com/api/v10/guilds/guild1/roles/55"
+        )
+
     def test_modify_current_application_install_params_payload(self):
         opener = FakeUrlopen([FakeResponse({"id": "app1"})])
         client = DiscordClient("tok", urlopen=opener)
@@ -132,6 +152,81 @@ class DiscordClientTests(unittest.TestCase):
         self.assertEqual(sent.get_method(), "PATCH")
         payload = json.loads(sent.data.decode("utf-8"))
         self.assertEqual(payload["install_params"]["scopes"], ["bot", "applications.commands"])
+
+    def test_get_guild_member_uses_numeric_user_id_path(self):
+        opener = FakeUrlopen([FakeResponse({"nick": "theVoid"})])
+        client = DiscordClient("tok", urlopen=opener)
+        member = client.get_guild_member("g1", "123456789012345678")
+        self.assertEqual(member["nick"], "theVoid")
+        sent = opener.requests[0]
+        self.assertEqual(sent.get_method(), "GET")
+        self.assertEqual(
+            sent.full_url,
+            "https://discord.com/api/v10/guilds/g1/members/123456789012345678",
+        )
+        self.assertNotIn("/members/@me", sent.full_url)
+        self.assertFalse(hasattr(client, "get_current_member"))
+
+    def test_unpin_message_uses_pins_delete_endpoint(self):
+        opener = FakeUrlopen([FakeResponse(b"")])
+        client = DiscordClient("tok", urlopen=opener)
+        client.unpin_message("chan1", "msg2")
+        sent = opener.requests[0]
+        self.assertEqual(sent.get_method(), "DELETE")
+        self.assertEqual(
+            sent.full_url, "https://discord.com/api/v10/channels/chan1/pins/msg2"
+        )
+
+    def test_unpin_message_rejects_empty_ids(self):
+        opener = FakeUrlopen([])
+        client = DiscordClient("tok", urlopen=opener)
+        with self.assertRaisesRegex(ValueError, "channel_id"):
+            client.unpin_message("", "msg2")
+        with self.assertRaisesRegex(ValueError, "message_id"):
+            client.unpin_message("chan1", "  ")
+        self.assertEqual(opener.requests, [])
+
+    def test_modify_current_user_supports_username_and_avatar(self):
+        avatar_uri = "data:image/png;base64,iVBORw0KGgo="
+        opener = FakeUrlopen(
+            [
+                FakeResponse({"id": "bot1", "username": "new_bot"}),
+                FakeResponse({"id": "bot1", "avatar": "hash123"}),
+                FakeResponse({"id": "bot1", "username": "both_bot", "avatar": "hash456"}),
+            ]
+        )
+        client = DiscordClient("tok", urlopen=opener)
+        client.modify_current_user("new_bot")
+        client.modify_current_user(avatar=avatar_uri)
+        client.modify_current_user("both_bot", avatar=avatar_uri)
+
+        self.assertEqual(len(opener.requests), 3)
+        for req in opener.requests:
+            self.assertEqual(req.get_method(), "PATCH")
+            self.assertEqual(req.full_url, "https://discord.com/api/v10/users/@me")
+        self.assertEqual(
+            json.loads(opener.requests[0].data.decode("utf-8")),
+            {"username": "new_bot"},
+        )
+        self.assertEqual(
+            json.loads(opener.requests[1].data.decode("utf-8")),
+            {"avatar": avatar_uri},
+        )
+        self.assertEqual(
+            json.loads(opener.requests[2].data.decode("utf-8")),
+            {"username": "both_bot", "avatar": avatar_uri},
+        )
+
+    def test_modify_current_user_rejects_invalid_arguments(self):
+        opener = FakeUrlopen([])
+        client = DiscordClient("tok", urlopen=opener)
+        with self.assertRaisesRegex(ValueError, "requires username or avatar"):
+            client.modify_current_user()
+        with self.assertRaisesRegex(ValueError, "username must be a non-empty"):
+            client.modify_current_user("   ")
+        with self.assertRaisesRegex(ValueError, "data:image/"):
+            client.modify_current_user(avatar="https://example.com/a.png")
+        self.assertEqual(opener.requests, [])
 
 
 if __name__ == "__main__":

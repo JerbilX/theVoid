@@ -1,19 +1,36 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import signal
 import sys
 from typing import Any, Sequence
 
 from thevoid import __version__
 from thevoid.bootstrap import initialize
+from thevoid.changelog_log import (
+    ChangelogLogError,
+    ChangelogLogger,
+    bot_profile_changes,
+)
 from thevoid.channels import (
     ChannelError,
+    apply_channel_visibility,
+    audit_channel_visibility,
+    copy_channel_messages,
     create_managed_channel,
+    delete_managed_channel,
+    ensure_rank_roles,
     grant_access,
+    list_guild_roles,
+    list_rank_roles,
     mark_managed_channel,
+    move_managed_channel,
     normalize_mark,
+    rename_managed_channel,
     revoke_access,
+    set_channel_read_only,
 )
 from thevoid.commands import (
     build_status,
@@ -27,10 +44,43 @@ from thevoid.commands import (
     require_manifest,
     sync_bot_profile,
 )
-from thevoid.config import ConfigError, credentials_path, resolve_manifest_path
+from thevoid.config import (
+    ConfigError,
+    credentials_path,
+    persist_manifest_ranks,
+    resolve_manifest_path,
+)
 from thevoid.discord_client import DiscordAPIError, DiscordClient
-from thevoid.doctor import DoctorReport, credential_check, format_report, run_doctor
+from thevoid.doctor import (
+    DoctorReport,
+    credential_check,
+    format_report,
+    report_to_dict,
+    run_doctor,
+)
+from thevoid.gateway import GatewayClient, GatewayError
+from thevoid.maintenance import MaintenanceError
+from thevoid.messages import (
+    MessageError,
+    delete_managed_messages,
+    list_channel_messages,
+    publish_managed_message,
+    render_message,
+)
+from thevoid.slash_commands import (
+    SlashCommandError,
+    register_slash_command_handlers,
+    sync_guild_commands,
+)
+from thevoid.snapshot import build_snapshot, write_snapshot
 from thevoid.sync import SyncError, mirror_sync, run_sync
+from thevoid.cli_handlers import (
+    _handle_changelog,
+    _handle_channel,
+    _handle_maintenance,
+    _split_ids,
+)
+from thevoid.cli_parser import register_subparsers
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -45,97 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="store_true", help="print the CLI version and exit")
     subparsers = parser.add_subparsers(dest="command")
-
-    status_parser = subparsers.add_parser("status", help="report manifest, credentials and mirror status")
-    status_parser.add_argument("--json", action="store_true", dest="json_output")
-
-    invite_parser = subparsers.add_parser("invite-url", help="print the Least-Privilege OAuth2 invite URL")
-    invite_parser.add_argument("--sync-install-params", action="store_true")
-    invite_parser.add_argument("--client-id", default=None)
-
-    subparsers.add_parser("doctor", help="audit Developer Portal, permissions, hierarchy and 0600 credentials")
-
-    profile_parser = subparsers.add_parser(
-        "bot-profile", help="query or synchronize username, application name and guild nick"
-    )
-    profile_parser.add_argument("--sync", action="store_true")
-    profile_parser.add_argument("--name", default=None)
-    profile_parser.add_argument("--username", default=None)
-    profile_parser.add_argument("--application-name", default=None)
-    profile_parser.add_argument("--nick", default=None)
-
-    channel_parser = subparsers.add_parser("channel", help="create and mark managed categories/channels")
-    channel_sub = channel_parser.add_subparsers(dest="channel_action")
-    channel_create = channel_sub.add_parser("create", help="create a managed channel or category")
-    channel_create.add_argument("--name", required=True)
-    channel_create.add_argument("--mark", "--kind", dest="mark", required=True)
-    channel_create.add_argument(
-        "--type",
-        dest="channel_type",
-        default="text",
-        choices=("text", "voice", "category"),
-    )
-    channel_create.add_argument("--category", "--category-id", dest="category", default=None)
-    channel_create.add_argument("--topic", default=None)
-    channel_create.add_argument("--restricted", action="store_true")
-    channel_create.add_argument(
-        "--allow-user", "--user", "--user-id", dest="allow_users", action="append", default=[]
-    )
-    channel_mark = channel_sub.add_parser("mark", help="apply the dual [IC]/[OOC] mark to a channel")
-    channel_mark.add_argument("--channel", "--channel-id", dest="channel_id", required=True)
-    channel_mark.add_argument("--mark", "--kind", dest="mark", required=True)
-
-    access_parser = subparsers.add_parser("access", help="grant or revoke nominal visibility access")
-    access_sub = access_parser.add_subparsers(dest="access_action")
-    for action in ("grant", "revoke"):
-        action_parser = access_sub.add_parser(action, help=f"{action} nominal visibility")
-        action_parser.add_argument(
-            "--channel", "--channel-id", dest="channel_id", required=True
-        )
-        action_parser.add_argument(
-            "--user", "--user-id", dest="users", action="append", required=True
-        )
-
-    init_parser = subparsers.add_parser(
-        "init", help="bootstrap manifest, 0600 credentials, mirror, doctor and bot-profile"
-    )
-    init_parser.add_argument("--slug", "--server-slug", dest="slug", default=None)
-    init_parser.add_argument("--name", default=None)
-    init_parser.add_argument("--guild-id", dest="guild_id", default=None)
-    init_parser.add_argument("--client-id", dest="client_id", default=None)
-    init_parser.add_argument("--owner-id", dest="owner_id", default=None)
-    init_parser.add_argument("--locale", choices=("en", "es"), default=None)
-    init_parser.add_argument(
-        "--mirror-visibility",
-        "--visibility",
-        dest="mirror_visibility",
-        choices=("public", "private"),
-        default=None,
-    )
-    init_parser.add_argument("--public", dest="public_flag", action="store_true")
-    init_parser.add_argument("--private", dest="private_flag", action="store_true")
-    init_parser.add_argument("--mirror-path", dest="mirror_path", default=None)
-    init_parser.add_argument("--migrate-env", dest="migrate_env", default=None)
-    init_parser.add_argument("--skip-mirror", dest="skip_mirror", action="store_true")
-
-    subparsers.add_parser("sync", help="extract [IC] messages (never fetching [OOC] channels)")
-
-    subparsers.add_parser(
-        "mirror-sync", help="commit and push new [IC] mirror changes to main"
-    )
+    register_subparsers(subparsers)
 
     return parser
-
-
-def _split_ids(values: Sequence[str]) -> list[str]:
-    result: list[str] = []
-    for value in values:
-        for part in str(value).split(","):
-            stripped = part.strip()
-            if stripped:
-                result.append(stripped)
-    return result
-
 
 def _api_client(manifest_path: str | None) -> tuple[Any, Any, DiscordClient]:
     manifest = require_manifest(manifest_path)
@@ -143,67 +105,386 @@ def _api_client(manifest_path: str | None) -> tuple[Any, Any, DiscordClient]:
     return manifest, credentials, DiscordClient(credentials.bot_token)
 
 
-def _handle_doctor(manifest_path: str | None) -> int:
+def _handle_snapshot(args: argparse.Namespace) -> int:
+    manifest, _, client = _api_client(args.manifest)
+    snapshot = build_snapshot(client, manifest)
+    rendered = json.dumps(snapshot, indent=2, sort_keys=True)
+    if args.output:
+        path = write_snapshot(snapshot, args.output)
+        if args.json_output:
+            print(rendered)
+        else:
+            print(
+                f"snapshot written to {path} "
+                f"(guild={snapshot['guild']['id']}, "
+                f"roles={len(snapshot['roles'])}, "
+                f"channels={len(snapshot['channels'])})"
+            )
+        return 0
+    print(rendered)
+    return 0
+
+
+def _handle_doctor(manifest_path: str | None, *, json_output: bool = False) -> int:
     manifest = require_manifest(manifest_path)
     cred_path = credentials_path(manifest.slug)
     preflight = DoctorReport()
     check = credential_check(cred_path)
     preflight.checks.append(check)
     if not check.passed:
-        print(format_report(preflight))
+        if json_output:
+            print(json.dumps(report_to_dict(preflight), indent=2, sort_keys=True))
+        else:
+            print(format_report(preflight))
         return 1
     credentials = require_credentials(manifest)
     client = DiscordClient(credentials.bot_token)
     report = run_doctor(manifest, credentials, client)
-    print(format_report(report))
+    if json_output:
+        print(json.dumps(report_to_dict(report), indent=2, sort_keys=True))
+    else:
+        print(format_report(report))
     return 0 if report.ok else 1
 
 
-def _handle_channel(args: argparse.Namespace) -> int:
-    if args.channel_action == "create":
-        manifest, _, client = _api_client(args.manifest)
-        require_guild_id(manifest)
-        normalize_mark(args.mark)
-        created = create_managed_channel(
-            client,
-            manifest,
-            name=args.name,
-            mark=args.mark,
-            channel_type=args.channel_type,
-            category_id=args.category,
-            topic=args.topic,
-            restricted=args.restricted,
-            allow_user_ids=_split_ids(args.allow_users),
+def _handle_messages(args: argparse.Namespace) -> int:
+    action = args.messages_action
+    if action not in ("render", "publish", "list", "delete"):
+        raise ConfigError(
+            "messages requires an action: render, publish, list or delete"
         )
-        channel_id = created.get("id") if isinstance(created, dict) else None
-        print(f"created channel: {channel_id} ({created.get('name') if isinstance(created, dict) else ''})")
+    if action == "render":
+        locale = args.locale
+        if locale is None:
+            manifest = optional_manifest(args.manifest)
+            locale = manifest.locale if manifest is not None else "en"
+        content = render_message(
+            args.message_type,
+            locale,
+            server_name=args.server_name,
+            intro=args.intro,
+            ranks=args.ranks,
+            area=args.area,
+            purpose=args.purpose,
+            title=args.title,
+            body=args.body,
+        )
+        if args.json_output:
+            payload = {
+                "type": args.message_type,
+                "locale": locale,
+                "content": content,
+            }
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(content)
         return 0
-    if args.channel_action == "mark":
+    if action == "publish":
         manifest, _, client = _api_client(args.manifest)
-        normalize_mark(args.mark)
-        updated = mark_managed_channel(
+        result = publish_managed_message(
             client,
             manifest,
             channel_id=args.channel_id,
-            mark=args.mark,
+            message_type=args.message_type,
+            locale=args.locale,
+            message_id=args.message_id,
+            dry_run=args.dry_run,
+            server_name=args.server_name,
+            intro=args.intro,
+            ranks=args.ranks,
+            area=args.area,
+            purpose=args.purpose,
+            title=args.title,
+            body=args.body,
         )
-        print(f"marked channel: {args.channel_id} ({updated.get('name') if isinstance(updated, dict) else ''})")
+        if not result["dry_run"]:
+            logger = ChangelogLogger(
+                client, manifest, command="messages publish"
+            )
+            if result["action"] == "updated":
+                logger.log(
+                    "message_updated",
+                    message_id=result["message_id"],
+                    channel=result["channel_id"],
+                    message_type=result["message_type"],
+                    locale=result["locale"],
+                )
+            else:
+                logger.log(
+                    "message_published",
+                    channel=result["channel_id"],
+                    message_type=result["message_type"],
+                    locale=result["locale"],
+                )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            prefix = (
+                "would update"
+                if result["action"] == "would_update"
+                else "would publish"
+                if result["action"] == "would_publish"
+                else "updated"
+                if result["action"] == "updated"
+                else "published"
+            )
+            target = (
+                f"message {result['message_id']}"
+                if result["message_id"] is not None
+                else "message"
+            )
+            print(
+                f"{prefix} {target} in channel {result['channel_id']} "
+                f"({result['message_type']}/{result['locale']})"
+            )
+            if result["dry_run"]:
+                print(result["content"])
         return 0
-    raise ConfigError("channel requires an action: create or mark")
+    if action == "list":
+        manifest, _, client = _api_client(args.manifest)
+        result = list_channel_messages(
+            client,
+            manifest,
+            channel_id=args.channel_id,
+            limit=args.limit,
+            after=args.after,
+        )
+        if args.json_output:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            if not result["messages"]:
+                print(f"no messages found in channel {result['channel_id']}")
+            for message in result["messages"]:
+                preview = " ".join(message["content"].split())
+                if len(preview) > 80:
+                    preview = preview[:77] + "..."
+                print(
+                    f"{message['id']} {message.get('timestamp') or ''} "
+                    f"{preview}".rstrip()
+                )
+        return 0
+    manifest, _, client = _api_client(args.manifest)
+    result = delete_managed_messages(
+        client,
+        manifest,
+        channel_id=args.channel_id,
+        message_ids=_split_ids(args.message_ids),
+        confirm=args.confirm,
+        dry_run=args.dry_run,
+    )
+    if not result["dry_run"]:
+        logger = ChangelogLogger(client, manifest, command="messages delete")
+        for message_id in result["deleted"]:
+            logger.log(
+                "message_deleted",
+                message_id=message_id,
+                channel=result["channel_id"],
+            )
+    if args.json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        if result["dry_run"]:
+            print(
+                f"would delete {len(result['would_delete'])} message(s) from "
+                f"channel {result['channel_id']}: "
+                f"{', '.join(result['would_delete'])}"
+            )
+        else:
+            print(
+                f"deleted {len(result['deleted'])} message(s) from channel "
+                f"{result['channel_id']}: {', '.join(result['deleted'])}"
+            )
+    return 0
 
 
 def _handle_access(args: argparse.Namespace) -> int:
     if args.access_action not in ("grant", "revoke"):
         raise ConfigError("access requires an action: grant or revoke")
-    _, _, client = _api_client(args.manifest)
+    manifest, _, client = _api_client(args.manifest)
     users = _split_ids(args.users)
+    logger = ChangelogLogger(
+        client, manifest, command=f"access {args.access_action}"
+    )
     if args.access_action == "grant":
         grant_access(client, channel_id=args.channel_id, user_ids=users)
+        for user_id in users:
+            logger.log(
+                "access_granted", user=user_id, channel=args.channel_id
+            )
         print(f"granted VIEW_CHANNEL on channel {args.channel_id} to {', '.join(users)}")
     else:
         revoke_access(client, channel_id=args.channel_id, user_ids=users)
+        for user_id in users:
+            logger.log(
+                "access_revoked", user=user_id, channel=args.channel_id
+            )
         print(f"revoked VIEW_CHANNEL on channel {args.channel_id} from {', '.join(users)}")
     return 0
+
+
+def _handle_roles(args: argparse.Namespace) -> int:
+    if args.roles_action not in ("list", "ensure"):
+        raise ConfigError("roles requires an action: list or ensure")
+    manifest, _, client = _api_client(args.manifest)
+    if args.roles_action == "list":
+        if args.all_roles:
+            roles = list_guild_roles(client, manifest)
+            payload = {"guild_id": manifest.guild_id, "roles": roles}
+            if args.json_output:
+                print(json.dumps(payload, indent=2, sort_keys=True))
+            else:
+                if not roles:
+                    print(f"no roles found in guild {manifest.guild_id}")
+                for role in roles:
+                    flags = []
+                    if role["is_everyone"]:
+                        flags.append("@everyone")
+                    if role["managed"]:
+                        flags.append("managed")
+                    flag_suffix = f" [{', '.join(flags)}]" if flags else ""
+                    print(
+                        f"pos={role['position']} role_id={role['id']} "
+                        f"name={role['name']!r} permissions={role['permissions']} "
+                        f"color=#{role['color']:06x}{flag_suffix}"
+                    )
+            return 0
+        entries = list_rank_roles(client, manifest)
+        payload = {"guild_id": manifest.guild_id, "ranks": entries}
+        if args.json_output:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            if not entries:
+                print("no rank roles configured under 'ranks' in manifest")
+            for entry in entries:
+                line = (
+                    f"rank {entry['key']}: status={entry['status']} "
+                    f"role_id={entry['role_id'] or '(none)'} name={entry['name']}"
+                )
+                if entry["issues"]:
+                    line += f" issues={'; '.join(entry['issues'])}"
+                print(line)
+        return 0
+    result = ensure_rank_roles(client, manifest, dry_run=args.dry_run)
+    if not args.dry_run:
+        persist_manifest_ranks(manifest, result["ranks"])
+        if result["created"] or result["updated"]:
+            logger = ChangelogLogger(client, manifest, command="roles ensure")
+            for entry in result["created"]:
+                logger.log("role_created", name=entry["name"])
+            for entry in result["updated"]:
+                logger.log(
+                    "role_updated",
+                    name=entry["name"],
+                    previous_permissions=entry.get("previous_permissions", "unknown"),
+                    permissions=entry.get("permissions", "0"),
+                )
+    if args.json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        if not result["ranks"]:
+            print("no rank roles configured under 'ranks' in manifest")
+        for key, role_id in result["ranks"].items():
+            print(f"rank {key}: {role_id or '(pending dry-run creation)'}")
+        for entry in result["created"]:
+            action = "would create" if entry.get("would_create") else "created"
+            print(f"{action} role {entry['name']!r}: {entry['role_id'] or '(dry-run)'}")
+        for entry in result["updated"]:
+            action = "would normalize" if entry.get("would_update") else "normalized"
+            print(f"{action} role {entry['name']!r} ({entry['role_id']}) permissions=0")
+        for entry in result["existing"]:
+            print(f"unchanged role {entry['name']!r} ({entry['role_id']})")
+    return 0
+
+
+def _handle_visibility(args: argparse.Namespace) -> int:
+    if args.visibility_action not in ("apply", "audit"):
+        raise ConfigError("visibility requires an action: apply or audit")
+    manifest, _, client = _api_client(args.manifest)
+    require_guild_id(manifest)
+    channels = _split_ids(args.channels)
+    if not channels:
+        raise ConfigError("visibility requires at least one --channel ID")
+    ranks = _split_ids(args.ranks)
+    if args.visibility_action == "apply":
+        results = [
+            apply_channel_visibility(
+                client,
+                manifest,
+                channel_id=channel_id,
+                rank_keys=ranks,
+                restricted=args.restricted,
+                cleanup_residual_overwrites=args.cleanup_residual_overwrites,
+                dry_run=args.dry_run,
+            )
+            for channel_id in channels
+        ]
+        if not args.dry_run:
+            logger = ChangelogLogger(
+                client, manifest, command="visibility apply"
+            )
+            for result in results:
+                if not result["applied"]:
+                    continue
+                action = (
+                    "visibility_restricted"
+                    if result["restricted"]
+                    else "visibility_unrestricted"
+                )
+                logger.log(
+                    action,
+                    name=str(result.get("name") or result["channel_id"]),
+                    ranks=", ".join(result["rank_keys"]) or "none",
+                )
+        payload = {
+            "restricted": bool(args.restricted),
+            "cleanup_residual_overwrites": bool(args.cleanup_residual_overwrites),
+            "dry_run": bool(args.dry_run),
+            "ranks": ranks,
+            "channels": results,
+        }
+        if args.json_output:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            for result in results:
+                if result["dry_run"]:
+                    state = "would update" if result["changed"] else "unchanged"
+                else:
+                    state = "updated" if result["applied"] else "unchanged"
+                print(
+                    f"channel {result['channel_id']} ({result.get('name')}): "
+                    f"{state} restricted={result['restricted']}"
+                )
+        return 0
+
+    reports = [
+        audit_channel_visibility(
+            client,
+            manifest,
+            channel_id=channel_id,
+            rank_keys=ranks,
+            restricted=args.restricted,
+        )
+        for channel_id in channels
+    ]
+    ok = all(report["ok"] for report in reports)
+    payload = {
+        "restricted": bool(args.restricted),
+        "ok": ok,
+        "ranks": ranks,
+        "channels": reports,
+    }
+    if args.json_output:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        for report in reports:
+            status = "OK" if report["ok"] else "FAIL"
+            print(
+                f"channel {report['channel_id']} ({report.get('name')}): {status} "
+                f"restricted={report['restricted']}"
+            )
+            for issue in report["issues"]:
+                print(f"  issue: {issue}")
+    return 0 if ok else 1
 
 
 def _handle_init(args: argparse.Namespace) -> int:
@@ -242,6 +523,57 @@ def _handle_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_commands(args: argparse.Namespace) -> int:
+    if args.commands_action != "sync":
+        raise SlashCommandError("commands requires an action: sync")
+    manifest, credentials, client = _api_client(args.manifest)
+    synced = sync_guild_commands(
+        client,
+        manifest,
+        credentials=credentials,
+        application_id=args.client_id,
+    )
+    names = ", ".join(
+        f"/{entry.get('name')}" for entry in synced if isinstance(entry, dict)
+    ) or "none"
+    ChangelogLogger(client, manifest, command="commands sync").log(
+        "commands_synced", count=len(synced), names=names
+    )
+    print(
+        f"synced {len(synced)} guild command(s) for guild {manifest.guild_id} "
+        f"({manifest.locale}): {names}"
+    )
+    return 0
+
+
+async def _run_daemon(gateway: Any) -> None:
+    loop = asyncio.get_running_loop()
+    installed: list[signal.Signals] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, gateway.stop)
+            installed.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
+    try:
+        await gateway.run()
+    finally:
+        for sig in installed:
+            loop.remove_signal_handler(sig)
+
+
+def _handle_daemon(args: argparse.Namespace) -> int:
+    manifest = require_manifest(args.manifest)
+    credentials = require_credentials(manifest)
+    client = DiscordClient(credentials.bot_token)
+    gateway = GatewayClient(client, credentials.bot_token)
+    register_slash_command_handlers(
+        gateway, client, manifest, credentials=credentials
+    )
+    asyncio.run(_run_daemon(gateway))
+    return 0
+
+
 def _handle_mirror_sync(args: argparse.Namespace) -> int:
     manifest = require_manifest(args.manifest)
     result = mirror_sync(manifest)
@@ -261,6 +593,9 @@ def _dispatch(args: argparse.Namespace) -> int:
             print(render_status(status))
         return 0
 
+    if args.command == "snapshot":
+        return _handle_snapshot(args)
+
     if args.command == "invite-url":
         manifest = optional_manifest(args.manifest)
         url = invite_url_command(
@@ -272,7 +607,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "doctor":
-        return _handle_doctor(args.manifest)
+        return _handle_doctor(args.manifest, json_output=args.json_output)
 
     if args.command == "bot-profile":
         manifest, _, client = _api_client(args.manifest)
@@ -294,11 +629,22 @@ def _dispatch(args: argparse.Namespace) -> int:
                 username=username,
                 application_name=application_name,
                 nick=nick,
+                avatar_path=args.avatar,
+            )
+            ChangelogLogger(client, manifest, command="bot-profile --sync").log(
+                "bot_profile_updated",
+                changes=bot_profile_changes(manifest.locale, profile),
             )
         else:
             if any(
                 value is not None
-                for value in (args.name, args.username, args.application_name, args.nick)
+                for value in (
+                    args.name,
+                    args.username,
+                    args.application_name,
+                    args.nick,
+                    args.avatar,
+                )
             ):
                 raise ConfigError(
                     "profile target values were provided without --sync; "
@@ -308,11 +654,26 @@ def _dispatch(args: argparse.Namespace) -> int:
         print(render_bot_profile(profile))
         return 0
 
+    if args.command == "changelog":
+        return _handle_changelog(args, _api_client)
+
     if args.command == "channel":
-        return _handle_channel(args)
+        return _handle_channel(args, _api_client)
+
+    if args.command == "messages":
+        return _handle_messages(args)
 
     if args.command == "access":
         return _handle_access(args)
+
+    if args.command == "roles":
+        return _handle_roles(args)
+
+    if args.command == "visibility":
+        return _handle_visibility(args)
+
+    if args.command == "maintenance":
+        return _handle_maintenance(args, _api_client)
 
     if args.command == "init":
         return _handle_init(args)
@@ -320,8 +681,14 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "sync":
         return _handle_sync(args)
 
+    if args.command == "commands":
+        return _handle_commands(args)
+
     if args.command == "mirror-sync":
         return _handle_mirror_sync(args)
+
+    if args.command == "daemon":
+        return _handle_daemon(args)
 
     raise ConfigError("no command provided; run `theVoid --help`")
 
@@ -334,7 +701,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return _dispatch(args)
-    except (ConfigError, ChannelError, DiscordAPIError, SyncError, ValueError) as exc:
+    except (
+        ConfigError,
+        ChannelError,
+        ChangelogLogError,
+        MaintenanceError,
+        MessageError,
+        DiscordAPIError,
+        GatewayError,
+        SlashCommandError,
+        SyncError,
+        ValueError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

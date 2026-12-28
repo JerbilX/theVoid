@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -19,6 +20,43 @@ from thevoid.discord_client import DiscordClient
 from thevoid.permissions import DEFAULT_SCOPES, LEAST_PRIVILEGE
 
 INVITE_ENDPOINT = "https://discord.com/api/oauth2/authorize"
+_AVATAR_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+_MAX_AVATAR_BYTES = 10 * 1024 * 1024
+
+
+def _load_avatar_data_uri(avatar_path: str) -> str:
+    raw_path = avatar_path.strip()
+    if not raw_path:
+        raise ConfigError("avatar path must be a non-empty string")
+    path = Path(raw_path).expanduser()
+    if not path.exists():
+        raise ConfigError(f"avatar file not found: {path}")
+    if not path.is_file():
+        raise ConfigError(f"avatar path is not a regular file: {path}")
+    suffix = path.suffix.lower()
+    mime = _AVATAR_MIME_TYPES.get(suffix)
+    if mime is None:
+        supported = ", ".join(sorted(_AVATAR_MIME_TYPES))
+        raise ConfigError(
+            f"unsupported avatar format {suffix or '(none)'!r} for {path}; "
+            f"expected one of: {supported}"
+        )
+    file_size = path.stat().st_size
+    if file_size == 0:
+        raise ConfigError(f"avatar file is empty: {path}")
+    if file_size > _MAX_AVATAR_BYTES:
+        raise ConfigError(
+            f"avatar file {path} exceeds maximum size of "
+            f"{_MAX_AVATAR_BYTES} bytes (got {file_size} bytes)"
+        )
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
 
 
 def optional_manifest(explicit: str | Path | None = None) -> Manifest | None:
@@ -228,10 +266,30 @@ def invite_url_command(
 
 def get_bot_profile(client: Any, guild_id: str) -> dict[str, Any]:
     user = client.get_current_user()
+    if not isinstance(user, dict):
+        raise ConfigError(
+            "GET /users/@me returned unexpected response shape: expected a JSON object, "
+            f"got {type(user).__name__}"
+        )
+    raw_id = user.get("id")
+    bot_user_id = (
+        str(raw_id).strip()
+        if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool)
+        else ""
+    )
+    if not bot_user_id:
+        raise ConfigError(
+            f"GET /users/@me returned a missing or invalid 'id': {raw_id!r}; "
+            f"cannot resolve bot guild member in guild {guild_id}"
+        )
     application = client.get_current_application()
-    member = client.get_current_member(guild_id)
-    if not isinstance(user, dict) or not isinstance(application, dict) or not isinstance(member, dict):
-        raise ConfigError("Discord profile endpoints returned unexpected response shapes")
+    member = client.get_guild_member(guild_id, bot_user_id)
+    if not isinstance(application, dict) or not isinstance(member, dict):
+        raise ConfigError(
+            "Discord profile endpoints returned unexpected response shapes: "
+            f"GET /applications/@me={type(application).__name__}, "
+            f"GET /guilds/{guild_id}/members/{bot_user_id}={type(member).__name__}"
+        )
     return {
         "username": user.get("username"),
         "application_name": application.get("name"),
@@ -246,21 +304,40 @@ def sync_bot_profile(
     username: str | None = None,
     application_name: str | None = None,
     nick: str | None = None,
+    avatar_path: str | None = None,
 ) -> dict[str, Any]:
-    if username is None and application_name is None and nick is None:
+    if (
+        username is None
+        and application_name is None
+        and nick is None
+        and avatar_path is None
+    ):
         raise ConfigError(
             "bot-profile --sync requires at least one target; use --name or "
-            "--username/--application-name/--nick"
+            "--username/--application-name/--nick/--avatar"
         )
+    avatar_data_uri = (
+        _load_avatar_data_uri(avatar_path) if avatar_path is not None else None
+    )
     result: dict[str, Any] = {
         "username": username,
         "application_name": application_name,
         "nick": nick,
+        "avatar": avatar_path if avatar_data_uri is not None else None,
     }
-    if username is not None:
-        response = client.modify_current_user(username)
-        if isinstance(response, dict) and response.get("username") is not None:
-            result["username"] = response["username"]
+    if username is not None or avatar_data_uri is not None:
+        kwargs: dict[str, Any] = {}
+        if avatar_data_uri is not None:
+            kwargs["avatar"] = avatar_data_uri
+        if username is not None:
+            response = client.modify_current_user(username, **kwargs)
+        else:
+            response = client.modify_current_user(**kwargs)
+        if isinstance(response, dict):
+            if username is not None and response.get("username") is not None:
+                result["username"] = response["username"]
+            if avatar_data_uri is not None and "avatar" in response:
+                result["avatar"] = response["avatar"]
     if application_name is not None:
         response = client.modify_current_application(name=application_name)
         if isinstance(response, dict) and response.get("name") is not None:
@@ -274,10 +351,11 @@ def sync_bot_profile(
 
 def render_bot_profile(profile: dict[str, Any]) -> str:
     nick = profile.get("nick")
-    return "\n".join(
-        [
-            f"username: {profile.get('username')}",
-            f"application_name: {profile.get('application_name')}",
-            f"nick: {nick if nick is not None else '(none)'}",
-        ]
-    )
+    lines = [
+        f"username: {profile.get('username')}",
+        f"application_name: {profile.get('application_name')}",
+        f"nick: {nick if nick is not None else '(none)'}",
+    ]
+    if profile.get("avatar") is not None:
+        lines.append(f"avatar: {profile['avatar']}")
+    return "\n".join(lines)

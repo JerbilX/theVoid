@@ -10,12 +10,16 @@ from unittest import mock
 from thevoid.cli import main
 from thevoid.config import load_credentials, load_manifest
 from thevoid.discord_client import DiscordAPIError
+from thevoid.channel_core import notice_text
 from thevoid.doctor import format_report, run_doctor
 from thevoid.permissions import (
     ADMINISTRATOR,
     GATEWAY_GUILD_MEMBERS_LIMITED,
     GATEWAY_MESSAGE_CONTENT_LIMITED,
     LEAST_PRIVILEGE,
+    READ_MESSAGE_HISTORY,
+    SEND_MESSAGES,
+    VIEW_CHANNEL,
 )
 
 
@@ -58,13 +62,24 @@ class FakeDoctorClient:
                 "roles": [],
             },
         ]
+        self.current_user = {"id": "bot1", "username": "theVoidBot"}
+        self.channel = None
+        self.pinned_messages = {}
         self.members_error = None
         self.app_error = None
+        self.current_user_error = None
+        self.calls = []
 
     def get_current_application(self):
         if self.app_error:
             raise self.app_error
         return self.application
+
+    def get_current_user(self):
+        self.calls.append(("get_current_user",))
+        if self.current_user_error:
+            raise self.current_user_error
+        return self.current_user
 
     def get_guild(self, guild_id):
         return self.guild
@@ -72,19 +87,29 @@ class FakeDoctorClient:
     def get_guild_roles(self, guild_id):
         return self.roles
 
-    def get_current_member(self, guild_id):
-        return self.member
-
     def get_guild_members(self, guild_id):
         if self.members_error:
             raise self.members_error
         return self.members
 
     def get_guild_member(self, guild_id, user_id):
+        self.calls.append(("get_guild_member", guild_id, user_id))
+        if user_id == self.member["user"]["id"]:
+            return self.member
         for member in self.members:
             if member["user"]["id"] == user_id:
                 return member
         raise DiscordAPIError("Unknown Member", status=404)
+
+    def get_channel(self, channel_id):
+        self.calls.append(("get_channel", channel_id))
+        if self.channel is None or str(self.channel.get("id")) != str(channel_id):
+            raise DiscordAPIError("Unknown Channel", status=404)
+        return dict(self.channel)
+
+    def get_pinned_messages(self, channel_id):
+        self.calls.append(("get_pinned_messages", channel_id))
+        return [dict(item) for item in self.pinned_messages.get(str(channel_id), [])]
 
 
 class DoctorTestBase(unittest.TestCase):
@@ -160,6 +185,34 @@ class DoctorPassTests(DoctorTestBase):
         report = self.run_report()
         self.assertTrue(self.by_name(report)["install_permissions"].passed)
 
+    def test_private_bot_without_install_params_passes_as_na(self):
+        self.fake.application.pop("install_params")
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        checks = self.by_name(report)
+        self.assertTrue(checks["install_scopes"].passed)
+        self.assertTrue(checks["install_permissions"].passed)
+        self.assertIn("N/A", checks["install_scopes"].detail)
+        self.assertIn("bot_role_permissions", checks["install_scopes"].detail)
+        self.assertIn("N/A", checks["install_permissions"].detail)
+        self.assertIn("bot_role_permissions", checks["install_permissions"].detail)
+
+    def test_resolves_bot_user_id_then_fetches_guild_member_by_id(self):
+        self.fake.current_user = {"id": "bot-777", "username": "theVoidBot"}
+        self.fake.member = {
+            "user": {"id": "bot-777", "username": "theVoidBot"},
+            "roles": ["200"],
+        }
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        calls = self.fake.calls
+        self.assertIn(("get_current_user",), calls)
+        self.assertIn(("get_guild_member", "100", "bot-777"), calls)
+        self.assertLess(
+            calls.index(("get_current_user",)),
+            calls.index(("get_guild_member", "100", "bot-777")),
+        )
+
 
 class DoctorFailureTests(DoctorTestBase):
     def test_bot_public_true_fails_and_references_setup_section(self):
@@ -196,8 +249,18 @@ class DoctorFailureTests(DoctorTestBase):
         self.assertFalse(check.passed)
         self.assertIn(str(LEAST_PRIVILEGE), check.detail)
 
-    def test_missing_install_params_fails_both_checks(self):
+    def test_missing_install_params_fails_when_bot_public_is_true(self):
+        self.fake.application["bot_public"] = True
         self.fake.application.pop("install_params")
+        checks = self.by_name(self.run_report())
+        self.assertFalse(checks["install_scopes"].passed)
+        self.assertFalse(checks["install_permissions"].passed)
+
+    def test_private_bot_with_invalid_install_params_still_fails(self):
+        self.fake.application["install_params"] = {
+            "scopes": ["bot"],
+            "permissions": str(LEAST_PRIVILEGE | ADMINISTRATOR),
+        }
         checks = self.by_name(self.run_report())
         self.assertFalse(checks["install_scopes"].passed)
         self.assertFalse(checks["install_permissions"].passed)
@@ -232,6 +295,30 @@ class DoctorFailureTests(DoctorTestBase):
         self.assertIn("below owner", check.detail)
         self.assertIn("Role Hierarchy and Anti-Lockout", check.remediation)
 
+    def test_role_hierarchy_lists_non_owner_roles_above_bot(self):
+        self.fake.roles[1]["position"] = 1
+        for idx in range(6):
+            self.fake.roles.append(
+                {
+                    "id": str(400 + idx),
+                    "name": f"Rank{idx}",
+                    "permissions": "0",
+                    "position": 2 + idx,
+                }
+            )
+        check = self.by_name(self.run_report())["role_hierarchy"]
+        self.assertTrue(check.passed)
+        self.assertIn("roles above bot (not manageable via API):", check.detail)
+        self.assertIn("'Rank5' (pos 7)", check.detail)
+        self.assertIn("'Rank1' (pos 3)", check.detail)
+        self.assertIn("+1 more", check.detail)
+        self.assertNotIn("'Owner'", check.detail)
+
+    def test_role_hierarchy_omits_suffix_when_only_owner_top_role_is_above(self):
+        check = self.by_name(self.run_report())["role_hierarchy"]
+        self.assertTrue(check.passed)
+        self.assertNotIn("roles above bot", check.detail)
+
     def test_unauthorized_administrator_member_fails(self):
         self.fake.members.append(
             {"user": {"id": "rogue", "username": "Rogue"}, "roles": ["300"]}
@@ -254,6 +341,38 @@ class DoctorFailureTests(DoctorTestBase):
         self.assertFalse(check.passed)
         self.assertIn("Application Basics", check.remediation)
 
+    def test_current_user_error_fails_loud_with_remediation(self):
+        self.fake.current_user_error = DiscordAPIError("Unauthorized", status=401)
+        report = self.run_report()
+        self.assertFalse(report.ok)
+        check = self.by_name(report)["bot_user"]
+        self.assertFalse(check.passed)
+        self.assertIn("GET /users/@me failed", check.detail)
+        self.assertIn("Application Basics", check.remediation)
+        self.assertNotIn("get_guild_member", [call[0] for call in self.fake.calls])
+
+    def test_current_user_non_object_fails_loud(self):
+        self.fake.current_user = []
+        report = self.run_report()
+        self.assertFalse(report.ok)
+        check = self.by_name(report)["bot_user"]
+        self.assertFalse(check.passed)
+        self.assertIn("GET /users/@me", check.detail)
+        self.assertIn("non-object", check.detail)
+        self.assertIn("Application Basics", check.remediation)
+        self.assertNotIn("get_guild_member", [call[0] for call in self.fake.calls])
+
+    def test_current_user_missing_id_fails_loud(self):
+        self.fake.current_user = {"username": "theVoidBot"}
+        report = self.run_report()
+        self.assertFalse(report.ok)
+        check = self.by_name(report)["bot_user"]
+        self.assertFalse(check.passed)
+        self.assertIn("GET /users/@me", check.detail)
+        self.assertIn("id", check.detail)
+        self.assertIn("Application Basics", check.remediation)
+        self.assertNotIn("get_guild_member", [call[0] for call in self.fake.calls])
+
     def test_insecure_env_mode_fails_without_touching_api(self):
         os.chmod(self.env_path, 0o644)
         from thevoid.doctor import DoctorReport, credential_check
@@ -264,6 +383,171 @@ class DoctorFailureTests(DoctorTestBase):
         self.assertFalse(report.checks[0].passed)
         self.assertIn("expected 0600", report.checks[0].detail)
         self.assertIn("Application Basics", report.checks[0].remediation)
+
+
+class DoctorChangelogTests(DoctorTestBase):
+    CHANNEL_ID = "900000000000000001"
+
+    def setUp(self):
+        super().setUp()
+        self.fake.channel = {
+            "id": self.CHANNEL_ID,
+            "guild_id": "100",
+            "type": 0,
+            "name": "changelog",
+            "topic": "[OOC]",
+            "permission_overwrites": [
+                {"id": "100", "type": 0, "allow": "0", "deny": str(VIEW_CHANNEL)},
+                {
+                    "id": "bot1",
+                    "type": 1,
+                    "allow": str(
+                        VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
+                    ),
+                    "deny": "0",
+                },
+                {
+                    "id": "owner",
+                    "type": 1,
+                    "allow": str(VIEW_CHANNEL | READ_MESSAGE_HISTORY),
+                    "deny": str(SEND_MESSAGES),
+                },
+            ],
+        }
+        self.fake.pinned_messages[self.CHANNEL_ID] = [
+            {
+                "id": "m1",
+                "content": notice_text("en", "ooc"),
+                "author": {"id": "bot1"},
+            }
+        ]
+
+    def configure_changelog(self):
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "slug": "srv",
+                    "guild_id": "100",
+                    "client_id": "200",
+                    "owner_id": "owner",
+                    "changelog_channel_id": self.CHANNEL_ID,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.manifest = load_manifest(self.manifest_path)
+
+    def test_unconfigured_changelog_reports_informational_check(self):
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        check = self.by_name(report)["changelog"]
+        self.assertTrue(check.passed)
+        self.assertIn("changelog_channel_id", check.detail)
+        self.assertIn("not configured", check.detail)
+
+    def test_configured_valid_changelog_passes_all_checks(self):
+        self.configure_changelog()
+        report = self.run_report()
+        self.assertTrue(report.ok, format_report(report))
+        checks = self.by_name(report)
+        for name in (
+            "changelog_channel",
+            "changelog_dual_mark",
+            "changelog_overwrites",
+            "changelog_administrator_bypass",
+        ):
+            self.assertIn(name, checks)
+            self.assertTrue(checks[name].passed, checks[name])
+
+    def test_missing_changelog_channel_fails_existence_and_dependents(self):
+        self.configure_changelog()
+        self.fake.channel = None
+        checks = self.by_name(self.run_report())
+        self.assertFalse(checks["changelog_channel"].passed)
+        self.assertIn("not found", checks["changelog_channel"].detail)
+        self.assertFalse(checks["changelog_dual_mark"].passed)
+        self.assertFalse(checks["changelog_overwrites"].passed)
+
+    def test_wrong_dual_mark_fails_topic_and_pinned_notice_validation(self):
+        self.configure_changelog()
+        self.fake.channel["topic"] = "[IC] changelog"
+        self.fake.pinned_messages[self.CHANNEL_ID] = []
+        check = self.by_name(self.run_report())["changelog_dual_mark"]
+        self.assertFalse(check.passed)
+        self.assertIn("[OOC]", check.detail)
+        self.assertIn("pinned", check.detail)
+
+    def test_pinned_notice_must_match_manifest_locale(self):
+        self.configure_changelog()
+        self.fake.pinned_messages[self.CHANNEL_ID] = [
+            {
+                "id": "m1",
+                "content": notice_text("en", "ooc"),
+                "author": {"id": "bot1"},
+            }
+        ]
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "slug": "srv",
+                    "guild_id": "100",
+                    "client_id": "200",
+                    "owner_id": "owner",
+                    "locale": "es",
+                    "changelog_channel_id": self.CHANNEL_ID,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.manifest = load_manifest(self.manifest_path)
+        check = self.by_name(self.run_report())["changelog_dual_mark"]
+        self.assertFalse(check.passed)
+        self.assertIn("pinned", check.detail)
+        self.assertIn("'es'", check.detail)
+
+    def test_bad_overwrites_fail_strict_overwrite_audit(self):
+        self.configure_changelog()
+        self.fake.channel["permission_overwrites"] = [
+            {"id": "100", "type": 0, "allow": str(VIEW_CHANNEL), "deny": "0"},
+            {"id": "bot1", "type": 1, "allow": "0", "deny": "0"},
+            {
+                "id": "owner",
+                "type": 1,
+                "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                "deny": "0",
+            },
+        ]
+        check = self.by_name(self.run_report())["changelog_overwrites"]
+        self.assertFalse(check.passed)
+        self.assertIn("@everyone", check.detail)
+        self.assertIn("bot1", check.detail)
+        self.assertIn("owner", check.detail)
+
+    def test_third_party_overwrite_fails_strict_overwrite_audit(self):
+        self.configure_changelog()
+        self.fake.channel["permission_overwrites"].append(
+            {
+                "id": "third-party-role",
+                "type": 0,
+                "allow": str(VIEW_CHANNEL | SEND_MESSAGES),
+                "deny": "0",
+            }
+        )
+        check = self.by_name(self.run_report())["changelog_overwrites"]
+        self.assertFalse(check.passed)
+        self.assertIn("third-party-role", check.detail)
+        self.assertIn("type 0", check.detail)
+
+    def test_extra_administrator_member_warns_about_overwrite_bypass(self):
+        self.configure_changelog()
+        self.fake.members.append(
+            {"user": {"id": "rogue", "username": "Rogue"}, "roles": ["300"]}
+        )
+        check = self.by_name(self.run_report())["changelog_administrator_bypass"]
+        self.assertFalse(check.passed)
+        self.assertIn("WARNING", check.detail)
+        self.assertIn("bypass", check.detail)
+        self.assertIn("Rogue", check.detail)
 
 
 class DoctorCliTests(DoctorTestBase):
@@ -302,6 +586,53 @@ class DoctorCliTests(DoctorTestBase):
         self.assertIn("docs/DISCORD_BOT_SETUP.md", output)
         self.assertIn("0600", output)
         self.assertNotIn("doctor-secret-token", output)
+
+    def test_cli_doctor_json_pass(self):
+        with mock.patch("thevoid.cli.DiscordClient", return_value=self.fake):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["doctor", "--json"])
+        self.assertEqual(code, 0)
+        raw = out.getvalue()
+        self.assertNotIn("doctor-secret-token", raw)
+        payload = json.loads(raw)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["passed"], payload["total"])
+        self.assertGreater(payload["total"], 0)
+        for check in payload["checks"]:
+            self.assertEqual(set(check.keys()), {"name", "status", "detail"})
+            self.assertEqual(check["status"], "PASS")
+
+    def test_cli_doctor_json_fail_preflight_and_api(self):
+        os.chmod(self.env_path, 0o644)
+        with mock.patch("thevoid.cli.DiscordClient", side_effect=AssertionError("no network")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["doctor", "--json"])
+        self.assertEqual(code, 1)
+        raw = out.getvalue()
+        self.assertNotIn("doctor-secret-token", raw)
+        payload = json.loads(raw)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["passed"], 0)
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["checks"][0]["name"], "credentials")
+        self.assertEqual(payload["checks"][0]["status"], "FAIL")
+
+        os.chmod(self.env_path, 0o600)
+        self.fake.application["bot_public"] = True
+        with mock.patch("thevoid.cli.DiscordClient", return_value=self.fake):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["doctor", "--json"])
+        self.assertEqual(code, 1)
+        raw = out.getvalue()
+        self.assertNotIn("doctor-secret-token", raw)
+        payload = json.loads(raw)
+        self.assertFalse(payload["ok"])
+        self.assertLess(payload["passed"], payload["total"])
+        by_name = {check["name"]: check for check in payload["checks"]}
+        self.assertEqual(by_name["bot_public"]["status"], "FAIL")
 
 
 if __name__ == "__main__":

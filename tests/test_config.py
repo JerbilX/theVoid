@@ -11,6 +11,7 @@ from thevoid.config import (
     inspect_credentials,
     load_credentials,
     load_manifest,
+    persist_manifest_changelog_channel_id,
 )
 
 
@@ -33,6 +34,26 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(manifest.mirror_visibility, "public")
         self.assertEqual(manifest.mirror_path, self.dir / "rp-mirror--my-server")
         self.assertEqual(manifest.guild_id, "123")
+        self.assertEqual(manifest.enabled_commands, ())
+
+    def test_enabled_commands_accepts_valid_allowlist_and_deduplicates(self):
+        path = self.write_manifest(
+            {"slug": "s", "enabled_commands": ["create", " invite ", "create"]}
+        )
+        manifest = load_manifest(path)
+        self.assertEqual(manifest.enabled_commands, ("create", "invite"))
+
+    def test_enabled_commands_accepts_empty_list(self):
+        path = self.write_manifest({"slug": "s", "enabled_commands": []})
+        manifest = load_manifest(path)
+        self.assertEqual(manifest.enabled_commands, ())
+
+    def test_enabled_commands_rejects_invalid_types_and_unknown_names(self):
+        for bad_value in ("create", 123, None, [123], ["unknown"], ["create", ""]):
+            with self.subTest(bad_value=bad_value):
+                path = self.write_manifest({"slug": "s", "enabled_commands": bad_value})
+                with self.assertRaisesRegex(ConfigError, "enabled_commands"):
+                    load_manifest(path)
 
     def test_explicit_visibility_locale_and_mirror_path(self):
         path = self.write_manifest(
@@ -71,6 +92,121 @@ class ManifestTests(unittest.TestCase):
     def test_missing_manifest(self):
         with self.assertRaises(ConfigError):
             load_manifest(self.dir / "missing.json")
+
+    def test_ranks_optional_backward_compatible(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        self.assertEqual(dict(manifest.ranks), {})
+
+    def test_ranks_accepts_snowflakes_and_empty_provisioning_values(self):
+        path = self.write_manifest(
+            {
+                "slug": "s",
+                "ranks": {
+                    "initiate": "123456789012345678",
+                    "member": "",
+                    "officer": None,
+                },
+            }
+        )
+        manifest = load_manifest(path)
+        self.assertEqual(
+            dict(manifest.ranks),
+            {
+                "initiate": "123456789012345678",
+                "member": "",
+                "officer": "",
+            },
+        )
+
+    def test_changelog_channel_id_optional_backward_compatible(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        self.assertIsNone(manifest.changelog_channel_id)
+
+    def test_changelog_channel_id_accepts_snowflake_string_or_int(self):
+        path = self.write_manifest(
+            {"slug": "s", "changelog_channel_id": " 123456789012345678 "}
+        )
+        self.assertEqual(
+            load_manifest(path).changelog_channel_id, "123456789012345678"
+        )
+        numeric_path = self.write_manifest({"slug": "s", "changelog_channel_id": 123})
+        self.assertEqual(load_manifest(numeric_path).changelog_channel_id, "123")
+
+    def test_changelog_channel_id_rejects_invalid_values(self):
+        for bad_value in ("", "   ", "not-a-snowflake", "123abc", True, 1.5, [], {}):
+            with self.subTest(bad_value=bad_value):
+                path = self.write_manifest(
+                    {"slug": "s", "changelog_channel_id": bad_value}
+                )
+                with self.assertRaisesRegex(ConfigError, "changelog_channel_id"):
+                    load_manifest(path)
+
+    def test_persist_changelog_channel_id_returns_false_when_unchanged(self):
+        path = self.write_manifest(
+            {"slug": "s", "changelog_channel_id": "123456789012345678"}
+        )
+        manifest = load_manifest(path)
+        before = path.read_text(encoding="utf-8")
+        self.assertFalse(
+            persist_manifest_changelog_channel_id(manifest, "123456789012345678")
+        )
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_persist_changelog_channel_id_writes_snowflake(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        self.assertTrue(
+            persist_manifest_changelog_channel_id(manifest, "123456789012345678")
+        )
+        self.assertEqual(
+            load_manifest(path).changelog_channel_id, "123456789012345678"
+        )
+
+    def test_persist_changelog_channel_id_rejects_none_invalid_and_bool(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        for bad_value in (None, "", "not-a-snowflake", "123abc", True, False, 1.5):
+            with self.subTest(bad_value=bad_value):
+                with self.assertRaisesRegex(ConfigError, "snowflake"):
+                    persist_manifest_changelog_channel_id(manifest, bad_value)
+        self.assertNotIn(
+            "changelog_channel_id",
+            json.loads(path.read_text(encoding="utf-8")),
+        )
+
+    def test_persist_changelog_channel_id_guards_against_secrets(self):
+        path = self.write_manifest({"slug": "s"})
+        manifest = load_manifest(path)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["bot_token"] = "super-secret-value"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        with self.assertRaises(ConfigError) as ctx:
+            persist_manifest_changelog_channel_id(manifest, "123456789012345678")
+        self.assertIn("must not contain secrets", str(ctx.exception))
+        self.assertNotIn("super-secret-value", str(ctx.exception))
+        self.assertNotIn(
+            "changelog_channel_id",
+            json.loads(path.read_text(encoding="utf-8")),
+        )
+
+    def test_ranks_rejects_invalid_shape_keys_and_values(self):
+        cases = [
+            ["not", "an", "object"],
+            {"": "123"},
+            {"   ": "123"},
+            {"member": "not-a-snowflake"},
+            {"member": "123abc"},
+            {"member": True},
+            {"member": 123},
+            {"member": ["123"]},
+        ]
+        for bad_ranks in cases:
+            with self.subTest(bad_ranks=bad_ranks):
+                path = self.write_manifest({"slug": "s", "ranks": bad_ranks})
+                with self.assertRaisesRegex(ConfigError, "ranks"):
+                    load_manifest(path)
 
 
 class CredentialsTests(unittest.TestCase):

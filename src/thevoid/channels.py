@@ -1,224 +1,132 @@
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
+from thevoid.channel_core import (
+    CHANNEL_TYPES,
+    CREATE_PRIVATE_THREADS,
+    CREATE_PUBLIC_THREADS,
+    IC_TEMPLATE_KEYS,
+    IC_TEMPLATES,
+    MARK_TAGS,
+    MESSAGE_CONTENT_LIMIT,
+    MESSAGES_PAGE_LIMIT,
+    PINNED_NOTICES,
+    READ_ONLY_DENY,
+    TAG_IC,
+    TAG_OOC,
+    ChannelError,
+    _bot_user_id,
+    _canonical_overwrites,
+    _channel_id_from_response,
+    _channel_type,
+    _detect_channel_mark,
+    _overwrite_for,
+    _overwrite_key,
+    _publish_pinned_notice,
+    _require_category_parent,
+    _require_channel_for_manifest,
+    _require_manifest_guild_id,
+    _tagged_name,
+    _template_text,
+    apply_mark_to_topic,
+    ensure_bot_overwrite,
+    list_ic_templates,
+    mark_tag,
+    normalize_mark,
+    normalize_overwrites,
+    notice_text,
+    parse_topic_mark,
+    resolve_ic_template,
+    upsert_overwrite,
+)
+from thevoid.channel_copy import (
+    _attachment_lines,
+    _author_label,
+    _chronological_key,
+    _copy_marker,
+    _embed_lines,
+    _fetch_channel_messages,
+    _format_copy_parts,
+    _snowflake_key,
+    copy_channel_messages,
+)
+from thevoid.channel_lifecycle import (
+    delete_managed_channel,
+    move_managed_channel,
+    rename_managed_channel,
+    set_channel_read_only,
+)
+from thevoid.forum_migration import migrate_channel_to_forum
 from thevoid.config import Manifest
-from thevoid.permissions import BOT_OVERWRITE_ALLOW, VIEW_CHANNEL
+from thevoid.permissions import VIEW_CHANNEL
+from thevoid.roles import (
+    _bot_managed_role_ids,
+    _declared_rank_role_ids,
+    _normalize_rank_key,
+    _rank_role_names,
+    _resolve_rank_role_ids,
+    _role_permission_bits,
+    _role_tags_bot_id,
+    _validate_rank_role_permissions,
+    ensure_rank_roles,
+    list_guild_roles,
+    list_rank_roles,
+)
+from thevoid.visibility import (
+    apply_channel_visibility,
+    apply_visibility_overwrites,
+    audit_channel_visibility,
+    audit_visibility_overwrites,
+)
 
 # Ref: docs/adr/0001-least-privilege-discord-control-plane.md
 # Ref: docs/adr/0002-binary-ic-ooc-taxonomy-and-mirror.md
+# Ref: docs/adr/0005-rank-visibility-guided-messages-and-private-config.md
 
-TAG_IC = "[IC]"
-TAG_OOC = "[OOC]"
-MARK_TAGS = {"ic": TAG_IC, "ooc": TAG_OOC}
-CHANNEL_TYPES = {"text": 0, "voice": 2, "category": 4}
-
-PINNED_NOTICES = {
-    "en": {
-        "ic": (
-            "**[IC] In-Character channel.** Keep roleplay in character. "
-            "Lines prefixed with `[OOC]` are discarded from the mirror."
-        ),
-        "ooc": (
-            "**[OOC] Out-Of-Character channel.** Coordination only. "
-            "This channel is ignored by the `[IC]` mirror."
-        ),
-    },
-    "es": {
-        "ic": (
-            "**Canal [IC] (In-Character).** Mantené el roleplay en personaje. "
-            "Las líneas con prefijo `[OOC]` se descartan del mirror."
-        ),
-        "ooc": (
-            "**Canal [OOC] (Out-Of-Character).** Solo coordinación. "
-            "Este canal es ignorado por el mirror `[IC]`."
-        ),
-    },
-}
-
-
-class ChannelError(Exception):
-    pass
-
-
-def normalize_mark(mark: str) -> str:
-    value = mark.strip().lower()
-    if value not in MARK_TAGS:
-        raise ChannelError(f"invalid mark {mark!r}; expected one of {tuple(MARK_TAGS)}")
-    return value
-
-
-def mark_tag(mark: str) -> str:
-    return MARK_TAGS[normalize_mark(mark)]
-
-
-def apply_mark_to_topic(mark: str, topic: str | None = None) -> str:
-    tag = mark_tag(mark)
-    base = (topic or "").strip()
-    for existing in (TAG_IC, TAG_OOC):
-        if base == existing:
-            base = ""
-            break
-        if base.startswith(existing + " "):
-            base = base[len(existing):].lstrip()
-            break
-    marked = f"{tag} {base}".strip() if base else tag
-    if len(marked) > 1024:
-        raise ChannelError(
-            f"marked topic exceeds Discord's 1024-character limit ({len(marked)} chars)"
-        )
-    return marked
-
-
-def notice_text(locale: str, mark: str) -> str:
-    normalized_mark = normalize_mark(mark)
-    if locale not in PINNED_NOTICES:
-        raise ChannelError(
-            f"unsupported locale {locale!r}; expected one of {tuple(PINNED_NOTICES)}"
-        )
-    return PINNED_NOTICES[locale][normalized_mark]
-
-
-def parse_topic_mark(topic: str | None) -> str | None:
-    if not topic:
-        return None
-    for mark, tag in MARK_TAGS.items():
-        if topic == tag or topic.startswith(tag + " "):
-            return mark
-    return None
-
-
-def _overwrite_key(overwrite: dict[str, Any]) -> tuple[str, int]:
-    try:
-        target_id = str(overwrite["id"])
-        target_type = int(overwrite.get("type", 0))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ChannelError(f"malformed permission overwrite: {overwrite!r}") from exc
-    return target_id, target_type
-
-
-def normalize_overwrites(overwrites: Iterable[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for overwrite in overwrites or []:
-        target_id, target_type = _overwrite_key(overwrite)
-        try:
-            allow = int(overwrite.get("allow", 0) or 0)
-            deny = int(overwrite.get("deny", 0) or 0)
-        except (TypeError, ValueError) as exc:
-            raise ChannelError(
-                f"invalid bitmask in permission overwrite for {target_id}: {overwrite!r}"
-            ) from exc
-        result.append(
-            {
-                "id": target_id,
-                "type": target_type,
-                "allow": str(allow),
-                "deny": str(deny),
-            }
-        )
-    return result
-
-
-def upsert_overwrite(
-    overwrites: list[dict[str, Any]],
-    target_id: str,
-    target_type: int,
-    *,
-    allow_add: int = 0,
-    allow_remove: int = 0,
-    deny_add: int = 0,
-    deny_remove: int = 0,
-    remove_if_empty: bool = False,
-) -> list[dict[str, Any]]:
-    normalized = normalize_overwrites(overwrites)
-    key = (str(target_id), int(target_type))
-    updated: list[dict[str, Any]] = []
-    found = False
-    for overwrite in normalized:
-        if _overwrite_key(overwrite) != key:
-            updated.append(overwrite)
-            continue
-        found = True
-        allow = int(overwrite["allow"])
-        deny = int(overwrite["deny"])
-        allow = (allow | allow_add) & ~allow_remove
-        deny = (deny | deny_add) & ~deny_remove
-        if remove_if_empty and allow == 0 and deny == 0:
-            continue
-        updated.append(
-            {
-                "id": overwrite["id"],
-                "type": overwrite["type"],
-                "allow": str(allow),
-                "deny": str(deny),
-            }
-        )
-    if not found:
-        allow = allow_add & ~allow_remove
-        deny = deny_add & ~deny_remove
-        if not (remove_if_empty and allow == 0 and deny == 0):
-            updated.append(
-                {
-                    "id": str(target_id),
-                    "type": int(target_type),
-                    "allow": str(allow),
-                    "deny": str(deny),
-                }
-            )
-    return updated
-
-
-def ensure_bot_overwrite(
-    overwrites: list[dict[str, Any]], bot_user_id: str
-) -> list[dict[str, Any]]:
-    return upsert_overwrite(
-        overwrites,
-        bot_user_id,
-        1,
-        allow_add=BOT_OVERWRITE_ALLOW,
-    )
-
-
-def _bot_user_id(client: Any) -> str:
-    user = client.get_current_user()
-    if not isinstance(user, dict) or not user.get("id"):
-        raise ChannelError("GET /users/@me returned no bot user id")
-    return str(user["id"])
-
-
-def _channel_id_from_response(channel: dict[str, Any]) -> str:
-    if not isinstance(channel, dict) or not channel.get("id"):
-        raise ChannelError(f"Discord channel response has no id: {channel!r}")
-    return str(channel["id"])
-
-
-def _publish_pinned_notice(client: Any, channel_id: str, locale: str, mark: str) -> None:
-    message = client.create_message(channel_id, notice_text(locale, mark))
-    if not isinstance(message, dict) or not message.get("id"):
-        raise ChannelError(
-            f"pinned notice creation for channel {channel_id} returned no message id: {message!r}"
-        )
-    client.pin_message(channel_id, str(message["id"]))
-
-
-def _tagged_name(name: str, mark: str) -> str:
-    if not name or not name.strip():
-        raise ChannelError("channel name must be a non-empty string")
-    tag = mark_tag(mark)
-    base = name.strip()
-    for existing in (TAG_IC, TAG_OOC):
-        if base == existing:
-            base = ""
-            break
-        if base.startswith(existing + " "):
-            base = base[len(existing):].lstrip()
-            break
-    tagged = f"{tag} {base}".strip() if base else tag
-    if len(tagged) > 100:
-        raise ChannelError(
-            f"marked channel name exceeds Discord's 100-character limit ({len(tagged)} chars)"
-        )
-    return tagged
+# Public facade: declare re-exports so linters/refactors keep them.
+__all__ = [
+    "CHANNEL_TYPES",
+    "CREATE_PRIVATE_THREADS",
+    "CREATE_PUBLIC_THREADS",
+    "IC_TEMPLATE_KEYS",
+    "IC_TEMPLATES",
+    "MARK_TAGS",
+    "MESSAGE_CONTENT_LIMIT",
+    "MESSAGES_PAGE_LIMIT",
+    "PINNED_NOTICES",
+    "READ_ONLY_DENY",
+    "TAG_IC",
+    "TAG_OOC",
+    "ChannelError",
+    "apply_channel_visibility",
+    "apply_mark_to_topic",
+    "apply_visibility_overwrites",
+    "audit_channel_visibility",
+    "audit_visibility_overwrites",
+    "copy_channel_messages",
+    "create_managed_channel",
+    "delete_managed_channel",
+    "ensure_bot_overwrite",
+    "ensure_rank_roles",
+    "grant_access",
+    "list_guild_roles",
+    "list_ic_templates",
+    "list_rank_roles",
+    "mark_managed_channel",
+    "mark_tag",
+    "migrate_channel_to_forum",
+    "move_managed_channel",
+    "normalize_mark",
+    "normalize_overwrites",
+    "notice_text",
+    "parse_topic_mark",
+    "rename_managed_channel",
+    "resolve_ic_template",
+    "revoke_access",
+    "set_channel_read_only",
+    "upsert_overwrite",
+]
 
 
 def create_managed_channel(
@@ -230,8 +138,10 @@ def create_managed_channel(
     channel_type: str = "text",
     category_id: str | None = None,
     topic: str | None = None,
-    restricted: bool = False,
+    restricted: bool | None = None,
     allow_user_ids: Iterable[str] = (),
+    template: str | None = None,
+    templates: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     guild_id = manifest.guild_id
     if not guild_id:
@@ -246,8 +156,30 @@ def create_managed_channel(
         raise ChannelError(
             f"unsupported channel type {channel_type!r}; expected one of {tuple(CHANNEL_TYPES)}"
         )
+    resolved_template: dict[str, Any] | None = None
+    if template is not None:
+        if normalized_mark != "ic":
+            raise ChannelError("channel template requires mark 'ic'")
+        if normalized_type != "text":
+            raise ChannelError(
+                f"channel template requires channel_type 'text'; got {channel_type!r}"
+            )
+        resolved_template = resolve_ic_template(
+            template,
+            manifest.locale,
+            topic=topic,
+            templates=templates,
+        )
     invited = [str(user_id).strip() for user_id in allow_user_ids if str(user_id).strip()]
-    is_restricted = restricted or bool(invited)
+    if restricted is None:
+        default_restricted = (
+            resolved_template["default_restricted"]
+            if resolved_template is not None
+            else False
+        )
+    else:
+        default_restricted = restricted
+    is_restricted = bool(default_restricted) or bool(invited)
     bot_id = _bot_user_id(client)
 
     overwrites: list[dict[str, Any]] = []
@@ -278,6 +210,8 @@ def create_managed_channel(
         payload["name"] = _tagged_name(name, normalized_mark)
     elif normalized_type == "voice":
         payload["name"] = _tagged_name(name, normalized_mark)
+    elif resolved_template is not None:
+        payload["topic"] = resolved_template["topic"]
     else:
         payload["topic"] = apply_mark_to_topic(normalized_mark, topic)
     if category_id:
@@ -288,7 +222,14 @@ def create_managed_channel(
     created = client.create_channel(guild_id, payload)
     channel_id = _channel_id_from_response(created)
     if normalized_type == "text":
-        _publish_pinned_notice(client, channel_id, manifest.locale, normalized_mark)
+        _publish_pinned_notice(
+            client,
+            channel_id,
+            manifest.locale,
+            normalized_mark,
+            notice=resolved_template["notice"] if resolved_template is not None else None,
+            bot_id=bot_id,
+        )
     return created
 
 
@@ -330,7 +271,9 @@ def mark_managed_channel(
 
     updated = client.modify_channel(str(channel_id), payload)
     if channel_type == CHANNEL_TYPES["text"]:
-        _publish_pinned_notice(client, str(channel_id), manifest.locale, normalized_mark)
+        _publish_pinned_notice(
+            client, str(channel_id), manifest.locale, normalized_mark, bot_id=bot_id
+        )
     return updated
 
 
@@ -339,6 +282,7 @@ def grant_access(
     *,
     channel_id: str,
     user_ids: Iterable[str],
+    allow_bits: int = VIEW_CHANNEL,
 ) -> dict[str, Any]:
     users = [str(user_id).strip() for user_id in user_ids if str(user_id).strip()]
     if not users:
@@ -364,8 +308,8 @@ def grant_access(
             overwrites,
             user_id,
             1,
-            allow_add=VIEW_CHANNEL,
-            deny_remove=VIEW_CHANNEL,
+            allow_add=allow_bits,
+            deny_remove=allow_bits,
         )
     return client.modify_channel(
         str(channel_id), {"permission_overwrites": overwrites}
