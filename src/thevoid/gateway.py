@@ -12,6 +12,8 @@ import threading
 from typing import Any, Callable, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from thevoid.discord_client import DiscordAPIError
+
 GATEWAY_API_VERSION = 10
 GATEWAY_ENCODING = "json"
 DEFAULT_INTENTS = 0
@@ -271,7 +273,10 @@ class GatewayClient:
                 return
             if isinstance(self._transport, WebsocketsTransport):
                 _ensure_websockets_available()
-            self._primary_url = self._discover_endpoint()
+            primary_url = await self._discover_endpoint_with_retry()
+            if primary_url is None or self._is_stopped():
+                return
+            self._primary_url = primary_url
             while not self._is_stopped():
                 if self._needs_reset_wait:
                     self._needs_reset_wait = False
@@ -315,6 +320,28 @@ class GatewayClient:
         if not self._bot_token:
             return message
         return message.replace(self._bot_token, "[REDACTED]")
+
+    def _emit_error(self, line: str) -> None:
+        stream = self._error_stream if self._error_stream is not None else sys.stderr
+        print(self._redact(line), file=stream, flush=True)
+
+    async def _discover_endpoint_with_retry(self) -> str | None:
+        attempt = 0
+        while not self._is_stopped():
+            try:
+                return self._discover_endpoint()
+            except DiscordAPIError as exc:
+                if exc.status is not None or not exc.message.startswith("network error:"):
+                    raise
+                delay = self._backoff_delay(attempt)
+                attempt += 1
+                self._emit_error(
+                    f"warning: GET /gateway/bot transient network error ({exc.message}); "
+                    f"retrying in {delay:.1f}s"
+                )
+                if await self._sleep_or_stop(delay):
+                    return None
+        return None
 
     def _discover_endpoint(self) -> str:
         response = self._client.get_gateway_bot()
@@ -690,8 +717,7 @@ class GatewayClient:
                 f"error: gateway handler for {event_name} failed: {detail}"
             )
             self.handler_errors.append(line)
-            stream = self._error_stream if self._error_stream is not None else sys.stderr
-            print(line, file=stream, flush=True)
+            self._emit_error(line)
 
     async def _drain_handlers(self) -> None:
         if not self._in_flight:

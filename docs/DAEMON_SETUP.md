@@ -169,4 +169,6 @@ docker stop thevoid-daemon
 - **Fatal Gateway close codes (daemon exits non-zero immediately without retrying)**:
   - `4004`: Authentication failed — verify `DISCORD_BOT_TOKEN` in `<server-slug>.env`.
   - `4010`–`4014`: Invalid shard, sharding required, unsupported API version, or invalid/disallowed intents.
+- **HTTP `401` crash-loop under `restart: unless-stopped`**: Per `ADR-0004`, the daemon fails loud immediately (`exit 1`) on HTTP `401` and never retries auth errors internally. Because Docker's `restart: unless-stopped` restarts on any exit code, pause the container (`docker update --restart=no <container> && docker stop <container>`), verify/rotate `DISCORD_BOT_TOKEN` in `<server-slug>.env` (`docs/DISCORD_BOT_SETUP.md §1 Application Basics`), confirm a clean connection, and then restore `restart: unless-stopped`.
+- **Transient DNS / network errors during `GET /gateway/bot` at boot**: Retried internally with truncated exponential backoff and full jitter (`1s` base, `60s` cap) while respecting `SIGTERM`/`SIGINT`, instead of exiting and forcing a container restart.
 - **Transient disconnects (`op: 7`, network drop)**: Automatically resumed/retried with truncated exponential backoff and full jitter (`1s` base, `60s` cap).

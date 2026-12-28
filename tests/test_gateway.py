@@ -518,6 +518,96 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             await gateway.run()
         self.assertIn("wss://", str(ctx.exception))
 
+    async def test_discovery_retries_transient_network_errors_with_backoff_and_redacts_token(self):
+        class FlakyClient:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def get_gateway_bot(self) -> dict[str, Any]:
+                self.calls += 1
+                if self.calls <= 2:
+                    raise DiscordAPIError(
+                        f"network error: [Errno -3] Temporary failure in name resolution ({TOKEN})",
+                        method="GET",
+                        path="/gateway/bot",
+                    )
+                return gateway_bot_response()
+
+        client = FlakyClient()
+        transport = FakeTransport([[hello()]])
+        sleep = BackoffSleep()
+        rand = FakeRand(fraction=0.5)
+        stderr = io.StringIO()
+        gateway = GatewayClient(
+            client,
+            TOKEN,
+            transport=transport,
+            rand=rand,
+            sleep=sleep,
+            error_stream=stderr,
+        )
+        task = asyncio.create_task(gateway.run())
+        try:
+            await wait_until(lambda: len(transport.connect_urls) == 1)
+            self.assertEqual(client.calls, 3)
+            self.assertEqual(sleep.delays, [0.5, 1.0])
+            warnings = stderr.getvalue()
+            self.assertIn("transient network error", warnings)
+            self.assertIn("[REDACTED]", warnings)
+            self.assertNotIn(TOKEN, warnings)
+        finally:
+            gateway.stop()
+            await asyncio.wait_for(task, timeout=2.0)
+
+    async def test_discovery_stops_cleanly_during_network_retry_backoff(self):
+        client = FakeClient(
+            error=DiscordAPIError(
+                "network error: [Errno -3] Temporary failure in name resolution",
+                method="GET",
+                path="/gateway/bot",
+            )
+        )
+        transport = FakeTransport([])
+        stderr = io.StringIO()
+        gateway = GatewayClient(
+            client,
+            TOKEN,
+            transport=transport,
+            sleep=FastSleep(block_threshold=0.0),
+            error_stream=stderr,
+        )
+        task = asyncio.create_task(gateway.run())
+        await wait_until(lambda: client.calls == 1 and "retrying in" in stderr.getvalue())
+        gateway.stop()
+        await asyncio.wait_for(task, timeout=2.0)
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(transport.connect_urls, [])
+
+    async def test_discovery_fails_immediately_on_http_401_without_retry(self):
+        client = FakeClient(
+            error=DiscordAPIError(
+                "401: Unauthorized",
+                status=401,
+                code=0,
+                method="GET",
+                path="/gateway/bot",
+            )
+        )
+        transport = FakeTransport([])
+        sleep = BackoffSleep()
+        gateway = GatewayClient(
+            client,
+            TOKEN,
+            transport=transport,
+            sleep=sleep,
+        )
+        with self.assertRaises(DiscordAPIError) as ctx:
+            await gateway.run()
+        self.assertEqual(ctx.exception.status, 401)
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(sleep.delays, [])
+        self.assertEqual(transport.connect_urls, [])
+
     async def test_missing_websockets_dependency_is_actionable_gateway_error(self):
         transport = WebsocketsTransport()
         with mock.patch.dict(sys.modules, {"websockets": None}):
