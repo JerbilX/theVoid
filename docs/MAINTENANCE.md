@@ -15,4 +15,4 @@
 
 1. Denying `SEND_MESSAGES` blocks new messages, thread replies and thread creation, but Discord does not prevent users from editing messages they already sent.
 2. Discord does not expose per-user read receipts or ACK events, so `#notices`/`#avisos` remains a visible top-level channel that is read-only for `@everyone` and rank roles rather than privately hidden.
-3. `PIN_MESSAGES` is not required or requested: the maintenance state is communicated through the `#notices`/`#avisos` topic/description, keeping `LEAST_PRIVILEGE` at `292393413648` without expanding ADR-0001. No message pinning is performed.
+3. Maintenance mode does not pin messages: the maintenance state is communicated through the `#notices`/`#avisos` topic/description (the current `LEAST_PRIVILEGE` bitmask is `2815145239768080`, per the addenda in `docs/adr/0001-least-privilege-discord-control-plane.md`).
