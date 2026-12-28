@@ -24,13 +24,15 @@ def register_subparsers(subparsers: Any) -> None:
     doctor_parser.add_argument("--json", action="store_true", dest="json_output")
 
     profile_parser = subparsers.add_parser(
-        "bot-profile", help="query or synchronize username, application name and guild nick"
+        "bot-profile",
+        help="query or synchronize username, application name, guild nick and avatar",
     )
     profile_parser.add_argument("--sync", action="store_true")
     profile_parser.add_argument("--name", default=None)
     profile_parser.add_argument("--username", default=None)
     profile_parser.add_argument("--application-name", default=None)
     profile_parser.add_argument("--nick", default=None)
+    profile_parser.add_argument("--avatar", default=None)
 
     channel_parser = subparsers.add_parser("channel", help="create and mark managed categories/channels")
     channel_sub = channel_parser.add_subparsers(dest="channel_action")

@@ -103,11 +103,13 @@ _BOT_PROFILE_LABELS = {
         "username": "username",
         "application_name": "application name",
         "nick": "nick",
+        "avatar": "avatar",
     },
     "es": {
         "username": "usuario",
         "application_name": "nombre de la aplicación",
         "nick": "apodo",
+        "avatar": "avatar",
     },
 }
 
@@ -173,7 +175,7 @@ def bot_profile_changes(locale: str, profile: dict[str, Any]) -> str:
             f"{tuple(_BOT_PROFILE_LABELS)}"
         )
     parts: list[str] = []
-    for key in ("username", "application_name", "nick"):
+    for key in ("username", "application_name", "nick", "avatar"):
         value = profile.get(key)
         if value is not None:
             parts.append(f"{labels[key]}={value!r}")
