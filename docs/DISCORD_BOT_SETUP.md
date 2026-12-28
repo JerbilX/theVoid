@@ -33,6 +33,8 @@ Use **OAuth2 -> URL Generator** with:
   - Manage Roles
   - Manage Messages
   - Manage Threads
+  - Create Public Threads
+  - Create Private Threads
   - View Channels
   - Send Messages
   - Send Messages in Threads
@@ -43,13 +45,13 @@ Use **OAuth2 -> URL Generator** with:
   - Send Polls
   - Pin Messages
 
-Equivalent permission integer: `2815042160552976` (computed from named constants in code; see ADR-0001). Do **not** grant `Administrator`.
+Equivalent permission integer: `2815145239768080` (computed from named constants in code; see ADR-0001). Do **not** grant `Administrator`.
 
 When `bot_public == false` and `install_params` is absent, `theVoid doctor` marks `install_scopes` and `install_permissions` as `N/A` (`[PASS]`) and certifies effective permissions via `bot_role_permissions`. If `install_params` is present (legacy config), `doctor` still validates it against the contract above.
 
 ## 4. Install / Re-Authorize the Bot
 
-`theVoid` follows a **zero-touch** onboarding principle: installing the bot via OAuth2 (`scopes=bot applications.commands`, `permissions=2815042160552976`) grants every required permission with no further permission setup.
+`theVoid` follows a **zero-touch** onboarding principle: installing the bot via OAuth2 (`scopes=bot applications.commands`, `permissions=2815145239768080`) grants every required permission with no further permission setup.
 
 The **single unavoidable manual step on servers with pre-existing roles** is positioning the bot's role in Discord's role hierarchy. This is a hard Discord platform limit:
 
@@ -60,7 +62,7 @@ The **single unavoidable manual step on servers with pre-existing roles** is pos
 ### First install
 
 1. Keep **Installation -> Install Link** set to **None** for private bots.
-2. Generate the install URL from **OAuth2 -> URL Generator** with `scopes=bot applications.commands` and `permissions=2815042160552976`.
+2. Generate the install URL from **OAuth2 -> URL Generator** with `scopes=bot applications.commands` and `permissions=2815145239768080`.
 3. Install the bot into the target server.
 4. *(Only manual step on servers with pre-existing roles)* In Discord **Server Settings -> Roles**, drag the bot's managed role **once** **above** every role it must manage and **below** the owner role.
 

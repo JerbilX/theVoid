@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Expanded `LEAST_PRIVILEGE` permissions bitmask with `CREATE_PUBLIC_THREADS` and `CREATE_PRIVATE_THREADS` (`2815145239768080`) so `READ_ONLY_DENY` and `#changelog` overwrites succeed even when `@everyone` disables thread creation (`ADR-0001`).
+
 ## [0.3.0] - 2026-12-27
 
 Consolidates milestones `v0.2.0` and `v0.3.0` from `dev` into a single stable release on `main`.
