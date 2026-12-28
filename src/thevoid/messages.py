@@ -30,8 +30,7 @@ MESSAGE_TEMPLATES = MappingProxyType(
                     "{ranks}\n\n"
                     "### Channel tags\n"
                     "- `[IC]` channels are in-character spaces: keep roleplay in character.\n"
-                    "- `[OOC]` channels are for out-of-character coordination and are "
-                    "excluded from public mirrors.\n\n"
+                    "- `[OOC]` channels are for out-of-character coordination.\n\n"
                     "Read the pinned guide in each channel before posting."
                 ),
                 "area_guide": (
@@ -39,9 +38,7 @@ MESSAGE_TEMPLATES = MappingProxyType(
                     "{purpose}\n\n"
                     "### Tags and etiquette\n"
                     "- `[IC]` (In-Character): stay in character and keep scenes readable.\n"
-                    "- `[OOC]` (Out-Of-Character): coordination, questions and meta discussion.\n"
-                    "Lines prefixed with `[OOC]` inside an `[IC]` channel are excluded from "
-                    "the public mirror.\n\n"
+                    "- `[OOC]` (Out-Of-Character): coordination, questions and meta discussion.\n\n"
                     "Follow the pinned rules for this area."
                 ),
                 "notice": "### {title}\n\n{body}",
@@ -57,8 +54,7 @@ MESSAGE_TEMPLATES = MappingProxyType(
                     "### Etiquetas de canal\n"
                     "- Los canales `[IC]` son espacios en personaje: mantené el roleplay "
                     "en personaje.\n"
-                    "- Los canales `[OOC]` son para coordinación fuera de personaje y "
-                    "quedan excluidos de los mirrors públicos.\n\n"
+                    "- Los canales `[OOC]` son para coordinación fuera de personaje.\n\n"
                     "Leé la guía fijada en cada canal antes de publicar."
                 ),
                 "area_guide": (
@@ -66,9 +62,7 @@ MESSAGE_TEMPLATES = MappingProxyType(
                     "{purpose}\n\n"
                     "### Etiquetas y convivencia\n"
                     "- `[IC]` (In-Character): mantenete en personaje y hacé las escenas legibles.\n"
-                    "- `[OOC]` (Out-Of-Character): coordinación, preguntas y charla meta.\n"
-                    "Las líneas con prefijo `[OOC]` dentro de un canal `[IC]` se excluyen "
-                    "del mirror público.\n\n"
+                    "- `[OOC]` (Out-Of-Character): coordinación, preguntas y charla meta.\n\n"
                     "Seguí las reglas fijadas para esta área."
                 ),
                 "notice": "### {title}\n\n{body}",

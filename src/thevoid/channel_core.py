@@ -32,24 +32,12 @@ MESSAGES_PAGE_LIMIT = 100
 
 PINNED_NOTICES = {
     "en": {
-        "ic": (
-            "**[IC] In-Character channel.** Keep roleplay in character. "
-            "Lines prefixed with `[OOC]` are discarded from the mirror."
-        ),
-        "ooc": (
-            "**[OOC] Out-Of-Character channel.** Coordination only. "
-            "This channel is ignored by the `[IC]` mirror."
-        ),
+        "ic": "**[IC] In-Character channel.** Keep roleplay in character.",
+        "ooc": "**[OOC] Out-Of-Character channel.** Coordination only.",
     },
     "es": {
-        "ic": (
-            "**Canal [IC] (In-Character).** Mantené el roleplay en personaje. "
-            "Las líneas con prefijo `[OOC]` se descartan del mirror."
-        ),
-        "ooc": (
-            "**Canal [OOC] (Out-Of-Character).** Solo coordinación. "
-            "Este canal es ignorado por el mirror `[IC]`."
-        ),
+        "ic": "**Canal [IC] (In-Character).** Mantené el roleplay en personaje.",
+        "ooc": "**Canal [OOC] (Out-Of-Character).** Solo coordinación.",
     },
 }
 
