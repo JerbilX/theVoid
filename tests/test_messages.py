@@ -154,6 +154,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("**Member**: Full player", en)
         self.assertIn("[IC]", en)
         self.assertIn("[OOC]", en)
+        self.assertNotIn("mirror", en.lower())
 
         es = render_message(
             "welcome",
@@ -167,6 +168,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("- Miembro: jugador pleno", es)
         self.assertNotIn("Rank overview", es)
         self.assertNotIn("Initiate", es)
+        self.assertNotIn("mirror", es.lower())
 
     def test_welcome_without_ranks_uses_neutral_default_without_hardcoding(self):
         en = render_message("welcome", "en")
@@ -191,6 +193,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("`[OOC]`", en)
         self.assertIn("In-Character", en)
         self.assertIn("Out-Of-Character", en)
+        self.assertNotIn("mirror", en.lower())
 
         es = render_message(
             "area_guide",
@@ -204,6 +207,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("`[OOC]`", es)
         self.assertIn("mantenete en personaje", es)
         self.assertNotIn("Area guide", es)
+        self.assertNotIn("mirror", es.lower())
 
     def test_notice_en_and_es_require_body_and_render_title(self):
         en = render_message(

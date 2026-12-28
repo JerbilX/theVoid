@@ -78,7 +78,10 @@ Chosen option: **"Option 2: Lightweight Discord Gateway v10 WebSocket Daemon + O
 * **Guild-Scoped Declarative Sync (`theVoid commands sync`):**
   * Commands are registered **per guild** via bulk overwrite: `PUT /applications/{application_id}/guilds/{guild_id}/commands`.
   * Guild-scoped registration propagates instantaneously in Discord (avoiding the up to 1-hour global command cache), isolates command localization (`manifest.locale` `en`/`es`) per `.thevoid.json`, and keeps multi-server setups independent.
-  * Command registration runs **explicitly via `theVoid commands sync`** (on deploy or manifest change), **never** automatically on every Gateway `READY`, avoiding unnecessary REST command-write rate limits during reconnects.
+  * Command registration runs **once at `theVoid daemon` process startup** (before the first Gateway connection) and **explicitly via `theVoid commands sync`** (on deploy or manifest change). It **never** re-runs on Gateway `READY`/`RESUME` reconnections, avoiding unnecessary REST command-write rate limits during reconnects.
+  * Startup sync uses only the explicit `manifest.enabled_commands` allowlist from `.thevoid.json` (fail-closed: omitted or empty sends `[]` and enables no commands implicitly).
+  * Startup sync failures (invalid manifest configuration, missing `guild_id`, Discord authentication/API errors) are **fail-loud**: the daemon exits non-zero before opening a Gateway session, never enters a reconnection loop, and redacts `DISCORD_BOT_TOKEN` from errors.
+  * Startup sync can be explicitly bypassed for debugging via `theVoid daemon --skip-command-sync` or `THEVOID_SKIP_COMMAND_SYNC=1`.
 * **Canonical `v0.2.0` Command Surface:**
   * `/create`: creates a managed `[IC]` channel inside the configured roleplay category using a thematic template, public or restricted mode, bot overwrite auto-injection (`ADR-0001`), dual `[IC]` mark (`ADR-0002`), and nominal creator access. Duplicate alias `/new` is omitted by default (YAGNI) to keep the guild autocomplete palette unambiguous.
   * `/invite`: grants nominal access (`VIEW_CHANNEL`, `SEND_MESSAGES`, `READ_MESSAGE_HISTORY`) to a target member on a restricted `[IC]` room when invoked by the room creator or an authorized operator, preserving the bot's own overwrite.
@@ -105,6 +108,14 @@ Chosen option: **"Option 2: Lightweight Discord Gateway v10 WebSocket Daemon + O
 * **`theVoid` repository (public, portable Executor):** Provides `theVoid daemon`, `theVoid commands sync`, a minimal non-root `Dockerfile` (`pip install --no-cache-dir ".[daemon]"`, `ENTRYPOINT ["theVoid", "daemon"]`), `.dockerignore`, and generic operator documentation (`docs/DAEMON_SETUP.md`) parameterized solely through `THEVOID_MANIFEST` and `THEVOID_CONFIG_DIR` mounts—with **zero** private IPs, Tailscale addresses, hostnames, or personal filesystem paths.
 * **Infrastructure repository (`homelab-infra`):** Owns concrete container placement, `docker-compose.yml` service definitions, host volume paths, restart supervision (`unless-stopped`), and host runbooks.
 
+### 6. Amendment (2026-12-28): Daemon Startup Slash Command Sync
+
+`theVoid daemon` performs the guild-scoped Slash Command sync **once at process start**, before opening its first Gateway connection. It **never** re-syncs on Gateway `READY` or `RESUME` reconnections, so transient disconnects cannot trigger repeated REST command-write traffic.
+
+* The startup sync sends only the explicit `manifest.enabled_commands` allowlist (fail-closed: omitted or `[]` sends `[]` and enables no commands implicitly).
+* Startup sync failures—invalid manifest configuration, missing `guild_id`, Discord authentication (`401`) or API errors—fail loud with a non-zero exit before any Gateway connection, never retry in a reconnection loop, and redact `DISCORD_BOT_TOKEN` from errors.
+* Debug opt-out: `theVoid daemon --skip-command-sync` or `THEVOID_SKIP_COMMAND_SYNC=1` skips the one-time startup sync without altering Gateway behavior.
+
 ## Consequences
 
 ### Positive
@@ -118,4 +129,4 @@ Chosen option: **"Option 2: Lightweight Discord Gateway v10 WebSocket Daemon + O
 
 * **Always-on process supervision:** Unlike a serverless webhook, Slash Commands only respond while `theVoid daemon` is connected; host container supervision (`restart: unless-stopped`) and Gateway `RESUME`/backoff mitigate transient outages.
 * **Optional runtime dependency for daemon mode:** Running `theVoid daemon` in production requires installing the `[daemon]` extra (`websockets`), introducing one external package in the container image while keeping the base package dependency-free.
-* **Per-guild command sync step:** Because commands are guild-scoped and synced via `theVoid commands sync` rather than on every `READY`, adding or changing command schemas in future releases requires running `theVoid commands sync` as part of the deployment checklist (`docs/DAEMON_SETUP.md`).
+* **Startup command sync step:** Because commands are guild-scoped and synced once at daemon startup (or explicitly via `theVoid commands sync`) rather than on every `READY`/`RESUME`, command schema or allowlist changes take effect on the next daemon restart unless `theVoid commands sync` is run as part of the deployment checklist (`docs/DAEMON_SETUP.md`).

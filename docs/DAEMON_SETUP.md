@@ -1,13 +1,13 @@
 # Daemon Hosting Guide (`theVoid daemon`)
 
-This guide explains how to build, configure, and run the optional `theVoid` Gateway v10 daemon (`ADR-0004`) to serve live player-facing Slash Commands (`/create`, `/invite`).
+This guide explains how to build, configure, and run the optional `theVoid` Gateway v10 daemon (`ADR-0004`) to serve live player-facing Slash Commands (`/create`, `/invite`, `/profile claim`).
 
 > **Deployment boundary (`ADR-0004`):** This repository ships a portable, host-agnostic container image and generic configuration examples. Host-specific stacks, volume paths, and supervision live in your infrastructure repository (for example, `homelab-infra`), never in `theVoid`.
 
 ## Prerequisites
 
 - A server already bootstrapped with `theVoid` (`v0.1.0` or later).
-  - **No Developer Portal changes or OAuth2 re-authorization are required** if your bot was installed with `theVoid invite-url` (which already includes `bot` + `applications.commands` and the Least-Privilege bitmask `2815042160552976`).
+  - **No Developer Portal changes or OAuth2 re-authorization are required** if your bot was installed with `theVoid invite-url` (which already includes `bot` + `applications.commands` and the Least-Privilege bitmask `2815145239768080`).
 - Either:
   - Docker / Podman (recommended for always-on hosting), or
   - Python `>=3.11` with `pip install '.[daemon]'` (`websockets`).
@@ -21,6 +21,7 @@ The daemon reuses the exact same configuration contract as the CLI (`ADR-0003`):
 | --- | --- |
 | `THEVOID_MANIFEST` | Path to the public server manifest (`.thevoid.json`, **no secrets**). |
 | `THEVOID_CONFIG_DIR` | Directory containing `<server-slug>.env` with `DISCORD_BOT_TOKEN`. |
+| `THEVOID_SKIP_COMMAND_SYNC` | Optional debug opt-out (`1`/`true`/`yes`/`on`) that skips the one-time startup Slash Command sync. |
 
 ### Credential File Permissions (`0600`)
 
@@ -35,7 +36,7 @@ Never pass `DISCORD_BOT_TOKEN` as a CLI flag, bake it into a Docker image, or pl
 
 ### Optional Manifest Settings for Slash Commands
 
-Slash Commands are **disabled by default (fail-closed)**. To enable `/create` and/or `/invite` for a specific guild, declare them explicitly in `enabled_commands` (defaults to `[]`). To place channels created by `/create` inside a specific Discord category, set `category_id` (or `rp_category_id`) in `.thevoid.json`:
+Slash Commands are **disabled by default (fail-closed)**. To enable `/create`, `/invite`, and/or `/profile claim` for a specific guild, declare them explicitly in `enabled_commands` (defaults to `[]`). To place channels created by `/create` inside a specific Discord category, set `category_id` (or `rp_category_id`) in `.thevoid.json`:
 
 ```json
 {
@@ -45,17 +46,22 @@ Slash Commands are **disabled by default (fail-closed)**. To enable `/create` an
   "owner_id": "<OWNER_USER_ID>",
   "locale": "en",
   "category_id": "<RP_CATEGORY_ID>",
-  "enabled_commands": ["create", "invite"]
+  "enabled_commands": ["create", "invite", "profile"],
+  "commands_guide_channel_id": "<FORUM_CHANNEL_ID>"
 }
 ```
 
-When `enabled_commands` is omitted or `[]`, `theVoid commands sync` sends `[]` to clear previously registered guild commands, and the daemon rejects incoming `/create` or `/invite` interactions with an ephemeral response (`flags: 64`) without modifying channels or permissions. Allowed command names are `"create"` and `"invite"`; invalid types or unknown names fail loudly when loading `.thevoid.json` or syncing.
+`commands_guide_channel_id` is optional. When omitted, `theVoid` looks for an existing `slash-commands` forum in the guild or creates one; when the manifest file is writable, `commands sync` and the daemon startup sync persist the resolved forum ID there so later runs reuse it directly.
+
+When `enabled_commands` is omitted or `[]`, `theVoid daemon` startup sync and `theVoid commands sync` send `[]` to clear previously registered guild commands (fail-closed, no implicit commands), and the daemon rejects incoming `/create`, `/invite`, or `/profile claim` interactions with an ephemeral response (`flags: 64`) without modifying channels or permissions. Allowed command names are `"create"`, `"invite"`, and `"profile"`; invalid types or unknown names fail loudly when loading `.thevoid.json` or syncing.
 
 ## Step 1: Register Slash Commands (Declarative Sync)
 
 `theVoid` registers only the commands listed in `manifest.enabled_commands` (default `[]`, fail-closed) **per guild** via bulk overwrite (`PUT /applications/{application_id}/guilds/{guild_id}/commands`) and localizes descriptions from `manifest.locale` (`en` or `es`).
 
-Run this explicitly on initial deploy and whenever `enabled_commands`, command schemas, or `manifest.locale` change (the daemon does **not** rewrite commands on every Gateway `READY`):
+`theVoid daemon` performs this sync **once at process startup**, before opening its first Gateway connection. It **never** re-runs the sync on Gateway `READY` or `RESUME` reconnections. Startup sync failures (invalid manifest configuration, missing `guild_id`, Discord `401` authentication errors or API failures) are fail-loud: the daemon exits non-zero before connecting, does not enter a reconnection loop, and redacts `DISCORD_BOT_TOKEN` from errors.
+
+You can still run the sync explicitly on demand (for example after changing commands without restarting the daemon):
 
 ```bash
 theVoid commands sync
@@ -63,7 +69,16 @@ theVoid commands sync
 theVoid commands sync --client-id <APPLICATION_ID>
 ```
 
-The command is idempotent and safe to re-run.
+The command is idempotent and safe to re-run. To disable the one-time startup sync for debugging, pass `--skip-command-sync` or set `THEVOID_SKIP_COMMAND_SYNC=1`.
+
+### Slash Commands Guide Forum
+
+Both `theVoid commands sync` and the daemon startup sync also maintain a localized guide forum:
+
+- **Forum channel:** creates or reuses the `[OOC] slash-commands` forum (type `15`) from `commands_guide_channel_id` or by name. It is visible to `@everyone` and read-only for members; the bot keeps its explicit write overwrite (`ADR-0001`) and the channel carries the `[OOC]` taxonomy mark (`ADR-0002`).
+- **One thread per enabled command:** generates/updates a forum thread for each command in `manifest.enabled_commands`, localized to `manifest.locale` (`en`/`es`), including description, parameters, who can use it, and usage examples.
+- **Idempotent updates:** re-runs update the existing thread's starter message via `PATCH` instead of creating duplicates. Threads for commands no longer enabled are archived automatically.
+- **Skipped with debug opt-out:** `--skip-command-sync` / `THEVOID_SKIP_COMMAND_SYNC=1` skips both command registration and guide forum synchronization at daemon startup.
 
 ## Step 2: Build the Container Image
 
@@ -128,6 +143,7 @@ docker run --rm \
 
 ## Runtime Behavior & Privacy
 
+- **Startup Command Sync:** Runs once at process start with only the explicit `manifest.enabled_commands` allowlist (fail-closed); never re-runs on `READY`/`RESUME`. It also synchronizes the `[OOC] slash-commands` guide forum and its per-command threads. Opt out with `--skip-command-sync` or `THEVOID_SKIP_COMMAND_SYNC=1`.
 - **Gateway Intents:** Connects with `intents = 0`. Discord delivers `READY` and `INTERACTION_CREATE` without subscribing to `GUILD_MESSAGES` or `MESSAGE_CONTENT`, keeping `[OOC]` traffic out of daemon memory (`ADR-0002`).
 - **Ephemeral Responses:** All Slash Command confirmations and errors use `EPHEMERAL` (`flags: 64`) so bot output never pollutes `[IC]` transcripts or `rp-mirror--<server-slug>`.
 - **Least-Privilege:** Every restricted room created or updated by `/create` or `/invite` preserves the bot's explicit overwrite (`ADR-0001`).
@@ -148,6 +164,7 @@ docker stop thevoid-daemon
 ## Troubleshooting
 
 - **`credential file ... has mode XXXX; expected 0600 strictly`**: Run `chmod 600` on `<server-slug>.env` and ensure the file is readable by UID `1000` inside the container.
+- **Startup Slash Command sync failed (daemon exits `1` before connecting)**: Check `.thevoid.json` (`guild_id`, `enabled_commands`, `locale`, optional `commands_guide_channel_id` pointing to a type `15` forum in the same guild) and `DISCORD_BOT_TOKEN` / `applications.commands` scope. Invalid configuration or Discord `401`/API errors fail loud without reconnection loops; tokens are never printed.
 - **`requires the optional 'websockets' dependency`**: Reinstall with `pip install '.[daemon]'` or rebuild using the provided `Dockerfile`.
 - **Fatal Gateway close codes (daemon exits non-zero immediately without retrying)**:
   - `4004`: Authentication failed — verify `DISCORD_BOT_TOKEN` in `<server-slug>.env`.

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from typing import Any, Callable, Sequence
 
 from thevoid.changelog import ensure_changelog_channel
 from thevoid.changelog_log import ChangelogLogger
 from thevoid.channels import (
+    ChannelError,
     copy_channel_messages,
     create_managed_channel,
     delete_managed_channel,
@@ -18,12 +20,83 @@ from thevoid.channels import (
     set_channel_read_only,
 )
 from thevoid.commands import require_guild_id
-from thevoid.config import ConfigError, persist_manifest_changelog_channel_id
+from thevoid.commands_guide import sync_commands_guide
+from thevoid.config import (
+    ConfigError,
+    persist_manifest_changelog_channel_id,
+    persist_manifest_commands_guide_channel_id,
+)
+from thevoid.discord_client import DiscordAPIError
 from thevoid.maintenance import (
     MaintenanceError,
     disable_maintenance,
     enable_maintenance,
 )
+from thevoid.slash_commands import SlashCommandError, sync_guild_commands
+
+SKIP_COMMAND_SYNC_ENV = "THEVOID_SKIP_COMMAND_SYNC"
+_TRUTHY_FLAG_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_FLAG_VALUES = frozenset({"", "0", "false", "no", "off"})
+
+
+def skip_command_sync_requested(cli_flag: bool = False) -> bool:
+    if cli_flag:
+        return True
+    raw = os.environ.get(SKIP_COMMAND_SYNC_ENV)
+    if raw is None:
+        return False
+    normalized = raw.strip().lower()
+    if normalized in _TRUTHY_FLAG_VALUES:
+        return True
+    if normalized in _FALSY_FLAG_VALUES:
+        return False
+    raise ConfigError(
+        f"{SKIP_COMMAND_SYNC_ENV} must be 1/0/true/false/yes/no/on/off, got {raw!r}"
+    )
+
+
+def redact_discord_error(
+    exc: DiscordAPIError, secret: str | None
+) -> DiscordAPIError:
+    def scrub(value: str | None) -> str | None:
+        if value is None or not secret:
+            return value
+        return value.replace(secret, "[REDACTED]")
+
+    return DiscordAPIError(
+        scrub(exc.message) or "Discord API request failed",
+        status=exc.status,
+        code=exc.code,
+        method=exc.method,
+        path=scrub(exc.path),
+    )
+
+
+def _persist_guide_channel_if_writable(manifest: Any, channel_id: str) -> bool:
+    path = os.fspath(manifest.path)
+    if not os.path.isfile(path) or not os.access(path, os.W_OK):
+        return False
+    parent = os.path.dirname(os.path.abspath(path))
+    if not os.access(parent, os.W_OK):
+        return False
+    return persist_manifest_commands_guide_channel_id(manifest, channel_id)
+
+
+def sync_daemon_commands(
+    manifest: Any, credentials: Any, client: Any
+) -> list[dict[str, Any]]:
+    try:
+        synced = sync_guild_commands(client, manifest, credentials=credentials)
+        guide = sync_commands_guide(client, manifest)
+        _persist_guide_channel_if_writable(manifest, guide["channel_id"])
+        return synced
+    except DiscordAPIError as exc:
+        raise redact_discord_error(exc, credentials.bot_token) from None
+    except (SlashCommandError, ChannelError) as exc:
+        message = str(exc)
+        if credentials.bot_token:
+            message = message.replace(credentials.bot_token, "[REDACTED]")
+        raise type(exc)(message) from None
 
 
 def _handle_maintenance(

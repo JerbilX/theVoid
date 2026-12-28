@@ -9,6 +9,7 @@ from unittest import mock
 
 from thevoid.cli import main
 
+from thevoid.channel_core import PINNED_NOTICES, _is_taxonomy_notice
 from thevoid.channels import (
     ChannelError,
     IC_TEMPLATES,
@@ -245,6 +246,18 @@ class ChannelCreationTests(unittest.TestCase):
         self.assertEqual(client.created, [])
         with self.assertRaisesRegex(ChannelError, "unsupported locale"):
             notice_text("fr", "ic")
+
+    def test_pinned_notices_omit_mirror_explanations(self):
+        for locale, entries in PINNED_NOTICES.items():
+            for mark, text in entries.items():
+                self.assertNotIn("mirror", text.lower(), f"{locale}/{mark}")
+                self.assertIn(f"[{mark.upper()}]", text, f"{locale}/{mark}")
+                self.assertTrue(_is_taxonomy_notice(text), f"{locale}/{mark}")
+        self.assertIn("In-Character", PINNED_NOTICES["en"]["ic"])
+        self.assertIn("Out-Of-Character", PINNED_NOTICES["en"]["ooc"])
+        self.assertIn("In-Character", PINNED_NOTICES["es"]["ic"])
+        self.assertIn("Out-Of-Character", PINNED_NOTICES["es"]["ooc"])
+        self.assertFalse(_is_taxonomy_notice("Unrelated pinned message"))
 
 
 class ICChannelTemplateTests(unittest.TestCase):

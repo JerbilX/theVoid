@@ -38,6 +38,7 @@ class TempWorkspace(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("THEVOID_MANIFEST", None)
+        os.environ.pop("THEVOID_SKIP_COMMAND_SYNC", None)
 
     def write_manifest(self, payload=None):
         payload = payload or {
@@ -228,7 +229,7 @@ class DaemonTests(TempWorkspace):
                 self.stop_calls += 1
 
         with mock.patch("thevoid.cli.GatewayClient", FakeGateway):
-            code, out, err = self._run_cli(["daemon"])
+            code, out, err = self._run_cli(["daemon", "--skip-command-sync"])
         self.assertEqual(code, 0)
         self.assertEqual(len(instances), 1)
         self.assertEqual(instances[0].bot_token, "very-secret-token")
@@ -255,7 +256,7 @@ class DaemonTests(TempWorkspace):
                 pass
 
         with mock.patch("thevoid.cli.GatewayClient", FailingGateway):
-            code, out, err = self._run_cli(["daemon"])
+            code, out, err = self._run_cli(["daemon", "--skip-command-sync"])
         self.assertEqual(code, 1)
         self.assertIn("gateway failure", err)
         self.assertNotIn("very-secret-token", out)
@@ -295,9 +296,263 @@ class DaemonTests(TempWorkspace):
 
         with mock.patch("thevoid.cli.DiscordClient", DiscoveryClient):
             with mock.patch.dict(sys.modules, {"websockets": None}):
-                code, out, err = self._run_cli(["daemon"])
+                code, out, err = self._run_cli(["daemon", "--skip-command-sync"])
         self.assertEqual(code, 1)
         self.assertIn("pip install 'theVoid[daemon]'", err)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def _daemon_fakes(self, *, sync_error=None):
+        calls = []
+        events = []
+        gateway_instances = []
+
+        class FakeClient:
+            def __init__(self, token):
+                self.token = token
+                self.channels = []
+                self.threads = []
+
+            def bulk_overwrite_guild_commands(self, application_id, guild_id, commands):
+                calls.append((application_id, guild_id, commands))
+                events.append("sync")
+                if sync_error is not None:
+                    raise sync_error
+                return commands
+
+            def get_current_user(self):
+                return {"id": "bot1"}
+
+            def get_guild_channels(self, guild_id):
+                return list(self.channels)
+
+            def create_channel(self, guild_id, payload):
+                channel = {
+                    "id": "900000000000000001",
+                    "guild_id": guild_id,
+                    **payload,
+                }
+                self.channels.append(channel)
+                return dict(channel)
+
+            def modify_channel(self, channel_id, payload):
+                return {"id": channel_id, **payload}
+
+            def get_active_guild_threads(self, guild_id):
+                return {"threads": list(self.threads)}
+
+            def get_archived_public_threads(self, channel_id, *, before=None, limit=100):
+                return {"threads": [], "has_more": False}
+
+            def create_forum_thread(self, channel_id, *, name, content, applied_tags=None):
+                thread = {
+                    "id": str(5000 + len(self.threads)),
+                    "guild_id": "100",
+                    "parent_id": channel_id,
+                    "type": 11,
+                    "name": name,
+                    "thread_metadata": {"archived": False},
+                }
+                self.threads.append(thread)
+                return dict(thread)
+
+            def edit_message(self, channel_id, message_id, content):
+                return {"id": message_id, "channel_id": channel_id, "content": content}
+
+        class FakeGateway:
+            def __init__(self, client, bot_token):
+                self.client = client
+                self.bot_token = bot_token
+                self.handlers = {}
+                gateway_instances.append(self)
+                events.append("gateway")
+
+            def on(self, event_name, handler):
+                self.handlers.setdefault(event_name, []).append(handler)
+                return handler
+
+            async def run(self):
+                events.append("run")
+
+            def stop(self):
+                pass
+
+        return calls, events, gateway_instances, FakeClient, FakeGateway
+
+    def test_daemon_startup_sync_runs_once_before_gateway_with_explicit_commands(self):
+        self.write_manifest(
+            {
+                "slug": "srv",
+                "name": "Server",
+                "guild_id": "100",
+                "client_id": "200",
+                "owner_id": "300",
+                "locale": "en",
+                "enabled_commands": ["create", "invite"],
+            }
+        )
+        self.write_env()
+        calls, events, gateways, fake_client, fake_gateway = self._daemon_fakes()
+        with mock.patch("thevoid.cli.DiscordClient", fake_client), mock.patch(
+            "thevoid.cli.GatewayClient", fake_gateway
+        ):
+            code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(calls), 1)
+        application_id, guild_id, commands = calls[0]
+        self.assertEqual(application_id, "200")
+        self.assertEqual(guild_id, "100")
+        self.assertEqual([command["name"] for command in commands], ["create", "invite"])
+        self.assertEqual(events, ["sync", "gateway", "run"])
+        self.assertIn("synced 2 guild command(s)", out)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def test_daemon_startup_sync_is_fail_closed_for_omitted_and_empty_allowlist(self):
+        for payload_updates in ({}, {"enabled_commands": []}):
+            with self.subTest(enabled_commands=payload_updates):
+                self.write_manifest(
+                    {
+                        "slug": "srv",
+                        "name": "Server",
+                        "guild_id": "100",
+                        "client_id": "200",
+                        "owner_id": "300",
+                        "locale": "en",
+                        **payload_updates,
+                    }
+                )
+                self.write_env()
+                calls, _, _, fake_client, fake_gateway = self._daemon_fakes()
+                with mock.patch("thevoid.cli.DiscordClient", fake_client), mock.patch(
+                    "thevoid.cli.GatewayClient", fake_gateway
+                ):
+                    code, out, err = self._run_cli(["daemon"])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][2], [])
+                self.assertIn("synced 0 guild command(s)", out)
+                self.assertIn("none", out)
+
+    def test_daemon_startup_sync_opt_out_cli_flag(self):
+        self.write_manifest(
+            {
+                "slug": "srv",
+                "name": "Server",
+                "guild_id": "100",
+                "client_id": "200",
+                "owner_id": "300",
+                "locale": "en",
+                "enabled_commands": ["create"],
+            }
+        )
+        self.write_env()
+        calls, events, _, fake_client, fake_gateway = self._daemon_fakes()
+        with mock.patch("thevoid.cli.DiscordClient", fake_client), mock.patch(
+            "thevoid.cli.GatewayClient", fake_gateway
+        ):
+            code, out, err = self._run_cli(["daemon", "--skip-command-sync"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls, [])
+        self.assertEqual(events, ["gateway", "run"])
+        self.assertIn("skipping startup Slash Command sync", out)
+
+    def test_daemon_startup_sync_opt_out_environment_variable(self):
+        self.write_manifest(
+            {
+                "slug": "srv",
+                "name": "Server",
+                "guild_id": "100",
+                "client_id": "200",
+                "owner_id": "300",
+                "locale": "en",
+                "enabled_commands": ["create"],
+            }
+        )
+        self.write_env()
+        calls, events, _, fake_client, fake_gateway = self._daemon_fakes()
+        with mock.patch.dict(
+            os.environ, {"THEVOID_SKIP_COMMAND_SYNC": "1"}, clear=False
+        ), mock.patch("thevoid.cli.DiscordClient", fake_client), mock.patch(
+            "thevoid.cli.GatewayClient", fake_gateway
+        ):
+            code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls, [])
+        self.assertEqual(events, ["gateway", "run"])
+        self.assertIn("skipping startup Slash Command sync", out)
+
+    def test_daemon_startup_sync_rejects_invalid_opt_out_value(self):
+        self.write_manifest()
+        self.write_env()
+        calls, _, gateways, fake_client, fake_gateway = self._daemon_fakes()
+        with mock.patch.dict(
+            os.environ, {"THEVOID_SKIP_COMMAND_SYNC": "maybe"}, clear=False
+        ), mock.patch("thevoid.cli.DiscordClient", fake_client), mock.patch(
+            "thevoid.cli.GatewayClient", fake_gateway
+        ):
+            code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 1)
+        self.assertIn("THEVOID_SKIP_COMMAND_SYNC", err)
+        self.assertEqual(calls, [])
+        self.assertEqual(gateways, [])
+
+    def test_daemon_startup_sync_auth_error_fails_loud_without_retry_or_secret(self):
+        self.write_manifest(
+            {
+                "slug": "srv",
+                "name": "Server",
+                "guild_id": "100",
+                "client_id": "200",
+                "owner_id": "300",
+                "locale": "en",
+                "enabled_commands": ["create"],
+            }
+        )
+        self.write_env()
+        from thevoid.discord_client import DiscordAPIError
+
+        calls, _, gateways, fake_client, fake_gateway = self._daemon_fakes(
+            sync_error=DiscordAPIError(
+                "401 Unauthorized for token very-secret-token",
+                status=401,
+                method="PUT",
+                path="/applications/200/guilds/100/commands",
+            )
+        )
+        with mock.patch("thevoid.cli.DiscordClient", fake_client), mock.patch(
+            "thevoid.cli.GatewayClient", fake_gateway
+        ):
+            code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(gateways, [])
+        self.assertIn("HTTP 401", err)
+        self.assertIn("bot token rejected", err)
+        self.assertNotIn("very-secret-token", out)
+        self.assertNotIn("very-secret-token", err)
+
+    def test_daemon_startup_sync_config_error_fails_loud_before_gateway(self):
+        self.write_manifest(
+            {
+                "slug": "srv",
+                "name": "Server",
+                "client_id": "200",
+                "owner_id": "300",
+                "locale": "en",
+                "enabled_commands": ["create"],
+            }
+        )
+        self.write_env()
+        calls, _, gateways, fake_client, fake_gateway = self._daemon_fakes()
+        with mock.patch("thevoid.cli.DiscordClient", fake_client), mock.patch(
+            "thevoid.cli.GatewayClient", fake_gateway
+        ):
+            code, out, err = self._run_cli(["daemon"])
+        self.assertEqual(code, 1)
+        self.assertIn("guild_id", err)
+        self.assertEqual(calls, [])
+        self.assertEqual(gateways, [])
         self.assertNotIn("very-secret-token", out)
         self.assertNotIn("very-secret-token", err)
 
@@ -316,10 +571,51 @@ class CommandsSyncCliTests(TempWorkspace):
         class FakeClient:
             def __init__(self, token):
                 self.token = token
+                self.channels = []
+                self.threads = []
 
             def bulk_overwrite_guild_commands(self, application_id, guild_id, commands):
                 calls.append((application_id, guild_id, commands))
                 return commands
+
+            def get_current_user(self):
+                return {"id": "bot1"}
+
+            def get_guild_channels(self, guild_id):
+                return list(self.channels)
+
+            def create_channel(self, guild_id, payload):
+                channel = {
+                    "id": "900000000000000001",
+                    "guild_id": guild_id,
+                    **payload,
+                }
+                self.channels.append(channel)
+                return dict(channel)
+
+            def modify_channel(self, channel_id, payload):
+                return {"id": channel_id, **payload}
+
+            def get_active_guild_threads(self, guild_id):
+                return {"threads": list(self.threads)}
+
+            def get_archived_public_threads(self, channel_id, *, before=None, limit=100):
+                return {"threads": [], "has_more": False}
+
+            def create_forum_thread(self, channel_id, *, name, content, applied_tags=None):
+                thread = {
+                    "id": str(7000 + len(self.threads)),
+                    "guild_id": "100",
+                    "parent_id": channel_id,
+                    "type": 11,
+                    "name": name,
+                    "thread_metadata": {"archived": False},
+                }
+                self.threads.append(thread)
+                return dict(thread)
+
+            def edit_message(self, channel_id, message_id, content):
+                return {"id": message_id, "channel_id": channel_id, "content": content}
 
         patcher = mock.patch("thevoid.cli.DiscordClient", FakeClient)
         patcher.start()
