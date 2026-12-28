@@ -3,6 +3,7 @@ import io
 import json
 import unittest
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from types import SimpleNamespace
 
@@ -1065,6 +1066,10 @@ class SlashCommandHandlerTests(unittest.TestCase):
         ]
 
         async def _run():
+            # FakeUrlopen consumes ordered outcomes; serialize to_thread handlers.
+            asyncio.get_running_loop().set_default_executor(
+                ThreadPoolExecutor(max_workers=1)
+            )
             gateway_ref = {}
             transport = FakeGatewayTransport(frames, on_stop=lambda: gateway_ref["gw"].stop())
             gateway = GatewayClient(
