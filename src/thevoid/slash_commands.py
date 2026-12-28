@@ -13,6 +13,12 @@ from thevoid.channels import (
 )
 from thevoid.config import VALID_COMMANDS
 from thevoid.discord_client import DiscordAPIError
+from thevoid.profile_claim import (
+    ProfileClaimError,
+    normalize_message_id,
+    resolve_claim_content,
+    split_content_blocks,
+)
 from thevoid.permissions import (
     ADMINISTRATOR,
     MANAGE_CHANNELS,
@@ -24,6 +30,7 @@ from thevoid.permissions import (
 
 APPLICATION_COMMAND = 2
 CHAT_INPUT = 1
+SUB_COMMAND = 1
 STRING = 3
 BOOLEAN = 5
 USER = 6
@@ -63,6 +70,13 @@ _COMMAND_TEXT = {
             "user": "Member to grant access",
             "channel": "Restricted [IC] channel (defaults to this channel)",
         },
+        "profile": {
+            "description": "Manage migrated character profiles",
+            "claim": {
+                "description": "Get cleaned text from a migrated profile to post as your own",
+                "message_id": "ID of the migrated character-profiles thread or message",
+            },
+        },
     },
     "es": {
         "create": {
@@ -81,6 +95,13 @@ _COMMAND_TEXT = {
             "description": "Invita a un jugador a un canal [IC] restringido",
             "user": "Miembro al que otorgar acceso",
             "channel": "Canal [IC] restringido (por defecto, este canal)",
+        },
+        "profile": {
+            "description": "Gestiona perfiles de personaje migrados",
+            "claim": {
+                "description": "Obtiene el texto limpio de un perfil migrado para publicarlo como propio",
+                "message_id": "ID del hilo o mensaje migrado en character-profiles",
+            },
         },
     },
 }
@@ -152,6 +173,7 @@ def build_command_schemas(
     enabled = set(_normalize_enabled_commands(enabled_commands))
     create = _COMMAND_TEXT[locale]["create"]
     invite = _COMMAND_TEXT[locale]["invite"]
+    profile = _COMMAND_TEXT[locale]["profile"]
     all_schemas = (
         {
             "name": "create",
@@ -202,6 +224,30 @@ def build_command_schemas(
                     "type": CHANNEL,
                     "required": False,
                     "channel_types": [GUILD_TEXT_CHANNEL_TYPE],
+                },
+            ],
+        },
+        # Discord API v10 does not allow creating a forum thread with another
+        # user's ID as owner_id (a bot can only own threads it creates). The
+        # claim subcommand therefore returns cleaned content ephemerally so the
+        # invoking user can publish a post natively owned by them.
+        {
+            "name": "profile",
+            "description": profile["description"],
+            "type": CHAT_INPUT,
+            "options": [
+                {
+                    "name": "claim",
+                    "description": profile["claim"]["description"],
+                    "type": SUB_COMMAND,
+                    "options": [
+                        {
+                            "name": "message_id",
+                            "description": profile["claim"]["message_id"],
+                            "type": STRING,
+                            "required": True,
+                        },
+                    ],
                 },
             ],
         },
@@ -353,6 +399,31 @@ _HANDLER_TEXT = {
         "invite_denied": "You must be the room creator or an authorized operator to invite players to <#{channel_id}>.",
         "invite_not_ic": "Channel <#{channel_id}> is not a managed [IC] text channel.",
         "invite_ok": "Granted access to <@{user_id}> in <#{channel_id}>.",
+        "profile_missing_message_id": "Missing required option 'message_id'.",
+        "profile_invalid_message_id": (
+            "Invalid message_id format: expected a numeric Discord ID."
+        ),
+        "profile_forum_not_found": (
+            "Forum 'character-profiles' was not found in this server."
+        ),
+        "profile_forum_ambiguous": (
+            "Multiple 'character-profiles' forums were found in this server; "
+            "expected exactly one."
+        ),
+        "profile_outside_forum": (
+            "The provided ID does not belong to the 'character-profiles' forum."
+        ),
+        "profile_not_found": (
+            "No migrated message or thread with ID `{message_id}` was found in "
+            "'character-profiles'."
+        ),
+        "profile_access_denied": (
+            "Cannot access 'character-profiles' or the target thread due to "
+            "missing permissions."
+        ),
+        "profile_empty_content": (
+            "The migrated message has no claimable content after removing headers."
+        ),
         "error_api": "Discord API error while executing '/{command}': {detail}",
         "error_validation": "Cannot execute '/{command}': {detail}",
         "error_changelog": (
@@ -373,6 +444,32 @@ _HANDLER_TEXT = {
         "invite_denied": "Debes ser el creador de la sala u operador autorizado para invitar jugadores a <#{channel_id}>.",
         "invite_not_ic": "El canal <#{channel_id}> no es un canal de texto [IC] gestionado.",
         "invite_ok": "Se otorgó acceso a <@{user_id}> en <#{channel_id}>.",
+        "profile_missing_message_id": "Falta la opción obligatoria 'message_id'.",
+        "profile_invalid_message_id": (
+            "Formato de message_id inválido: se esperaba un ID numérico de Discord."
+        ),
+        "profile_forum_not_found": (
+            "No se encontró el foro 'character-profiles' en este servidor."
+        ),
+        "profile_forum_ambiguous": (
+            "Se encontraron varios foros 'character-profiles' en este servidor; "
+            "se esperaba exactamente uno."
+        ),
+        "profile_outside_forum": (
+            "El ID indicado no pertenece al foro 'character-profiles'."
+        ),
+        "profile_not_found": (
+            "No se encontró un mensaje o hilo migrado con ID `{message_id}` en "
+            "'character-profiles'."
+        ),
+        "profile_access_denied": (
+            "No se puede acceder a 'character-profiles' ni al hilo indicado por "
+            "falta de permisos."
+        ),
+        "profile_empty_content": (
+            "El mensaje migrado no tiene contenido reclamable tras limpiar los "
+            "encabezados."
+        ),
         "error_api": "Error de la API de Discord al ejecutar '/{command}': {detail}",
         "error_validation": "No se pudo ejecutar '/{command}': {detail}",
         "error_changelog": (
@@ -404,6 +501,46 @@ def _extract_options(data: dict[str, Any]) -> dict[str, Any]:
     options: dict[str, Any] = {}
     for entry in raw_options:
         if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+            options[entry["name"]] = entry.get("value")
+    return options
+
+
+def _extract_profile_claim_options(data: dict[str, Any]) -> dict[str, Any]:
+    raw_options = data.get("options")
+    if raw_options is None:
+        raise SlashCommandError("missing subcommand 'claim' for /profile")
+    if not isinstance(raw_options, list):
+        raise SlashCommandError(
+            f"interaction.data.options must be a list, got {type(raw_options).__name__}"
+        )
+    subcommands = []
+    for entry in raw_options:
+        if not isinstance(entry, dict):
+            raise SlashCommandError("interaction.data.options entries must be objects")
+        if entry.get("type") == SUB_COMMAND or (
+            entry.get("type") is None and entry.get("name") == "claim"
+        ):
+            subcommands.append(entry)
+    if len(subcommands) != 1:
+        raise SlashCommandError("expected exactly one subcommand 'claim' for /profile")
+    subcommand = subcommands[0]
+    name = subcommand.get("name")
+    if not isinstance(name, str) or name.strip().lower() != "claim":
+        raise SlashCommandError(
+            f"unsupported subcommand {name!r}; expected 'claim'"
+        )
+    nested = subcommand.get("options")
+    if nested is None:
+        return {}
+    if not isinstance(nested, list):
+        raise SlashCommandError(
+            f"subcommand options must be a list, got {type(nested).__name__}"
+        )
+    options: dict[str, Any] = {}
+    for entry in nested:
+        if not isinstance(entry, dict):
+            raise SlashCommandError("subcommand option entries must be objects")
+        if isinstance(entry.get("name"), str):
             options[entry["name"]] = entry.get("value")
     return options
 
@@ -486,6 +623,23 @@ def _format_error(
         detail = _redact_secrets(str(exc), *secrets)
         return messages["error_validation"].format(command=command, detail=detail)
     return messages["error_unexpected"].format(command=command)
+
+
+def _format_profile_error(
+    messages: dict[str, str],
+    exc: Exception,
+    *secrets: str | None,
+) -> str:
+    if isinstance(exc, ProfileClaimError):
+        template = messages.get(f"profile_{exc.code}")
+        if template is not None:
+            return _redact_secrets(
+                template.format(message_id=exc.message_id or "?"), *secrets
+            )
+        return messages["error_validation"].format(
+            command="profile", detail=_redact_secrets(str(exc), *secrets)
+        )
+    return _format_error(messages, "profile", exc, *secrets)
 
 
 def _resolve_interaction_app_id(
@@ -692,6 +846,96 @@ def _handle_invite_interaction(
     )
 
 
+def _handle_profile_interaction(
+    client: Any,
+    manifest: Any,
+    interaction: dict[str, Any],
+    *,
+    interaction_id: str,
+    interaction_token: str,
+    application_id: str,
+    data: dict[str, Any],
+    messages: dict[str, str],
+    bot_token: str | None,
+) -> None:
+    invoker_id = _extract_invoker_id(interaction)
+    if not invoker_id:
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["missing_invoker"],
+        )
+        return
+    try:
+        options = _extract_profile_claim_options(data)
+    except SlashCommandError as exc:
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["error_validation"].format(
+                command="profile", detail=str(exc)
+            ),
+        )
+        return
+    raw_message_id = options.get("message_id")
+    if raw_message_id is None or (
+        isinstance(raw_message_id, str) and not raw_message_id.strip()
+    ):
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=messages["profile_missing_message_id"],
+        )
+        return
+    try:
+        message_id = normalize_message_id(raw_message_id)
+    except ProfileClaimError as exc:
+        reply_ephemeral(
+            client,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            content=_format_profile_error(
+                messages, exc, bot_token, interaction_token
+            ),
+        )
+        return
+
+    defer_ephemeral(
+        client,
+        interaction_id=interaction_id,
+        interaction_token=interaction_token,
+    )
+    try:
+        cleaned = resolve_claim_content(client, manifest, message_id)
+        blocks = split_content_blocks(cleaned)
+    except Exception as exc:
+        edit_deferred_response(
+            client,
+            application_id=application_id,
+            interaction_token=interaction_token,
+            content=_format_profile_error(
+                messages, exc, bot_token, interaction_token
+            ),
+        )
+        return
+    edit_deferred_response(
+        client,
+        application_id=application_id,
+        interaction_token=interaction_token,
+        content=blocks[0],
+    )
+    for block in blocks[1:]:
+        send_ephemeral_followup(
+            client,
+            application_id=application_id,
+            interaction_token=interaction_token,
+            content=block,
+        )
+
+
 def handle_interaction(
     client: Any,
     manifest: Any,
@@ -753,6 +997,20 @@ def handle_interaction(
             messages=messages,
             category_id=category_id,
             room_owners=owners,
+            bot_token=bot_token,
+        )
+        return
+
+    if command_name == "profile":
+        _handle_profile_interaction(
+            client,
+            manifest,
+            interaction,
+            interaction_id=interaction_id,
+            interaction_token=interaction_token,
+            application_id=resolved_app_id,
+            data=data,
+            messages=messages,
             bot_token=bot_token,
         )
         return
