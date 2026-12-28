@@ -101,6 +101,7 @@ class FakeDiscord:
         self.modified_roles = []
         self.modified_channels = []
         self.deleted_channels = []
+        self.threads = []
         self.bulk_command_calls = []
         self.interaction_callbacks = []
         self.interaction_followups = []
@@ -200,6 +201,24 @@ class FakeDiscord:
     def delete_channel(self, channel_id):
         self.deleted_channels.append(str(channel_id))
         self.channels.pop(str(channel_id), None)
+
+    def get_active_guild_threads(self, guild_id):
+        return {"threads": [dict(thread) for thread in self.threads]}
+
+    def get_archived_public_threads(self, channel_id, *, before=None, limit=100):
+        return {"threads": [], "has_more": False}
+
+    def create_forum_thread(self, channel_id, *, name, content, applied_tags=None):
+        thread = {
+            "id": self._next(),
+            "guild_id": "100",
+            "parent_id": str(channel_id),
+            "type": 11,
+            "name": name,
+            "thread_metadata": {"archived": False},
+        }
+        self.threads.append(thread)
+        return dict(thread)
 
     def create_message(self, channel_id, content):
         if self.raise_on_message_channel == str(channel_id):

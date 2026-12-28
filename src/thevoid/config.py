@@ -39,6 +39,7 @@ class Manifest:
     enabled_commands: tuple[str, ...] = ()
     ranks: Mapping[str, str] = field(default_factory=dict)
     changelog_channel_id: str | None = None
+    commands_guide_channel_id: str | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
@@ -257,6 +258,9 @@ def load_manifest(path: str | Path) -> Manifest:
     changelog_channel_id = _parse_snowflake_field(
         raw, "changelog_channel_id", manifest_path
     )
+    commands_guide_channel_id = _parse_snowflake_field(
+        raw, "commands_guide_channel_id", manifest_path
+    )
 
     return Manifest(
         path=manifest_path,
@@ -271,6 +275,7 @@ def load_manifest(path: str | Path) -> Manifest:
         enabled_commands=enabled_commands,
         ranks=ranks,
         changelog_channel_id=changelog_channel_id,
+        commands_guide_channel_id=commands_guide_channel_id,
         raw=raw,
     )
 
@@ -505,6 +510,26 @@ def persist_manifest_changelog_channel_id(
     if raw.get("changelog_channel_id") == channel_text:
         return False
     raw["changelog_channel_id"] = channel_text
+    _write_manifest_raw(manifest_path, raw)
+    return True
+
+
+def persist_manifest_commands_guide_channel_id(
+    manifest: Manifest, channel_id: str | None
+) -> bool:
+    manifest_path = Path(manifest.path)
+    if channel_id is None:
+        raise ConfigError("commands guide channel id must be a Discord snowflake string")
+    channel_text = str(channel_id).strip()
+    if not channel_text or not _SNOWFLAKE_RE.match(channel_text):
+        raise ConfigError(
+            f"commands guide channel id must be a Discord snowflake string (digits), "
+            f"got {channel_id!r}"
+        )
+    raw = _load_raw_manifest_for_update(manifest_path)
+    if raw.get("commands_guide_channel_id") == channel_text:
+        return False
+    raw["commands_guide_channel_id"] = channel_text
     _write_manifest_raw(manifest_path, raw)
     return True
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import signal
 import sys
 from typing import Any, Sequence
@@ -44,9 +45,11 @@ from thevoid.commands import (
     require_manifest,
     sync_bot_profile,
 )
+from thevoid.commands_guide import sync_commands_guide
 from thevoid.config import (
     ConfigError,
     credentials_path,
+    persist_manifest_commands_guide_channel_id,
     persist_manifest_ranks,
     resolve_manifest_path,
 )
@@ -526,16 +529,36 @@ def _handle_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _persist_guide_channel_if_writable(manifest: Any, channel_id: str) -> bool:
+    path = os.fspath(manifest.path)
+    if not os.path.isfile(path) or not os.access(path, os.W_OK):
+        return False
+    parent = os.path.dirname(os.path.abspath(path))
+    if not os.access(parent, os.W_OK):
+        return False
+    return persist_manifest_commands_guide_channel_id(manifest, channel_id)
+
+
 def _handle_commands(args: argparse.Namespace) -> int:
     if args.commands_action != "sync":
         raise SlashCommandError("commands requires an action: sync")
     manifest, credentials, client = _api_client(args.manifest)
-    synced = sync_guild_commands(
-        client,
-        manifest,
-        credentials=credentials,
-        application_id=args.client_id,
-    )
+    try:
+        synced = sync_guild_commands(
+            client,
+            manifest,
+            credentials=credentials,
+            application_id=args.client_id,
+        )
+        guide = sync_commands_guide(client, manifest)
+    except DiscordAPIError as exc:
+        raise redact_discord_error(exc, credentials.bot_token) from None
+    except (SlashCommandError, ChannelError) as exc:
+        message = str(exc)
+        if credentials.bot_token:
+            message = message.replace(credentials.bot_token, "[REDACTED]")
+        raise type(exc)(message) from None
+    _persist_guide_channel_if_writable(manifest, guide["channel_id"])
     names = ", ".join(
         f"/{entry.get('name')}" for entry in synced if isinstance(entry, dict)
     ) or "none"
@@ -545,6 +568,12 @@ def _handle_commands(args: argparse.Namespace) -> int:
     print(
         f"synced {len(synced)} guild command(s) for guild {manifest.guild_id} "
         f"({manifest.locale}): {names}"
+    )
+    print(
+        f"commands guide forum #{guide['forum']['name']} ({guide['channel_id']}): "
+        f"{guide['action']}; threads created={len(guide['created_threads'])}, "
+        f"updated={len(guide['updated_threads'])}, "
+        f"archived={len(guide['archived_threads'])}"
     )
     return 0
 

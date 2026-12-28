@@ -8,6 +8,7 @@ from typing import Any, Callable, Sequence
 from thevoid.changelog import ensure_changelog_channel
 from thevoid.changelog_log import ChangelogLogger
 from thevoid.channels import (
+    ChannelError,
     copy_channel_messages,
     create_managed_channel,
     delete_managed_channel,
@@ -19,7 +20,12 @@ from thevoid.channels import (
     set_channel_read_only,
 )
 from thevoid.commands import require_guild_id
-from thevoid.config import ConfigError, persist_manifest_changelog_channel_id
+from thevoid.commands_guide import sync_commands_guide
+from thevoid.config import (
+    ConfigError,
+    persist_manifest_changelog_channel_id,
+    persist_manifest_commands_guide_channel_id,
+)
 from thevoid.discord_client import DiscordAPIError
 from thevoid.maintenance import (
     MaintenanceError,
@@ -66,18 +72,31 @@ def redact_discord_error(
     )
 
 
+def _persist_guide_channel_if_writable(manifest: Any, channel_id: str) -> bool:
+    path = os.fspath(manifest.path)
+    if not os.path.isfile(path) or not os.access(path, os.W_OK):
+        return False
+    parent = os.path.dirname(os.path.abspath(path))
+    if not os.access(parent, os.W_OK):
+        return False
+    return persist_manifest_commands_guide_channel_id(manifest, channel_id)
+
+
 def sync_daemon_commands(
     manifest: Any, credentials: Any, client: Any
 ) -> list[dict[str, Any]]:
     try:
-        return sync_guild_commands(client, manifest, credentials=credentials)
+        synced = sync_guild_commands(client, manifest, credentials=credentials)
+        guide = sync_commands_guide(client, manifest)
+        _persist_guide_channel_if_writable(manifest, guide["channel_id"])
+        return synced
     except DiscordAPIError as exc:
         raise redact_discord_error(exc, credentials.bot_token) from None
-    except SlashCommandError as exc:
+    except (SlashCommandError, ChannelError) as exc:
         message = str(exc)
         if credentials.bot_token:
             message = message.replace(credentials.bot_token, "[REDACTED]")
-        raise SlashCommandError(message) from None
+        raise type(exc)(message) from None
 
 
 def _handle_maintenance(
