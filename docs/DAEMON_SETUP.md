@@ -21,6 +21,7 @@ The daemon reuses the exact same configuration contract as the CLI (`ADR-0003`):
 | --- | --- |
 | `THEVOID_MANIFEST` | Path to the public server manifest (`.thevoid.json`, **no secrets**). |
 | `THEVOID_CONFIG_DIR` | Directory containing `<server-slug>.env` with `DISCORD_BOT_TOKEN`. |
+| `THEVOID_SKIP_COMMAND_SYNC` | Optional debug opt-out (`1`/`true`/`yes`/`on`) that skips the one-time startup Slash Command sync. |
 
 ### Credential File Permissions (`0600`)
 
@@ -49,13 +50,15 @@ Slash Commands are **disabled by default (fail-closed)**. To enable `/create`, `
 }
 ```
 
-When `enabled_commands` is omitted or `[]`, `theVoid commands sync` sends `[]` to clear previously registered guild commands, and the daemon rejects incoming `/create`, `/invite`, or `/profile claim` interactions with an ephemeral response (`flags: 64`) without modifying channels or permissions. Allowed command names are `"create"`, `"invite"`, and `"profile"`; invalid types or unknown names fail loudly when loading `.thevoid.json` or syncing.
+When `enabled_commands` is omitted or `[]`, `theVoid daemon` startup sync and `theVoid commands sync` send `[]` to clear previously registered guild commands (fail-closed, no implicit commands), and the daemon rejects incoming `/create`, `/invite`, or `/profile claim` interactions with an ephemeral response (`flags: 64`) without modifying channels or permissions. Allowed command names are `"create"`, `"invite"`, and `"profile"`; invalid types or unknown names fail loudly when loading `.thevoid.json` or syncing.
 
 ## Step 1: Register Slash Commands (Declarative Sync)
 
 `theVoid` registers only the commands listed in `manifest.enabled_commands` (default `[]`, fail-closed) **per guild** via bulk overwrite (`PUT /applications/{application_id}/guilds/{guild_id}/commands`) and localizes descriptions from `manifest.locale` (`en` or `es`).
 
-Run this explicitly on initial deploy and whenever `enabled_commands`, command schemas, or `manifest.locale` change (the daemon does **not** rewrite commands on every Gateway `READY`):
+`theVoid daemon` performs this sync **once at process startup**, before opening its first Gateway connection. It **never** re-runs the sync on Gateway `READY` or `RESUME` reconnections. Startup sync failures (invalid manifest configuration, missing `guild_id`, Discord `401` authentication errors or API failures) are fail-loud: the daemon exits non-zero before connecting, does not enter a reconnection loop, and redacts `DISCORD_BOT_TOKEN` from errors.
+
+You can still run the sync explicitly on demand (for example after changing commands without restarting the daemon):
 
 ```bash
 theVoid commands sync
@@ -63,7 +66,7 @@ theVoid commands sync
 theVoid commands sync --client-id <APPLICATION_ID>
 ```
 
-The command is idempotent and safe to re-run.
+The command is idempotent and safe to re-run. To disable the one-time startup sync for debugging, pass `--skip-command-sync` or set `THEVOID_SKIP_COMMAND_SYNC=1`.
 
 ## Step 2: Build the Container Image
 
@@ -128,6 +131,7 @@ docker run --rm \
 
 ## Runtime Behavior & Privacy
 
+- **Startup Command Sync:** Runs once at process start with only the explicit `manifest.enabled_commands` allowlist (fail-closed); never re-runs on `READY`/`RESUME`. Opt out with `--skip-command-sync` or `THEVOID_SKIP_COMMAND_SYNC=1`.
 - **Gateway Intents:** Connects with `intents = 0`. Discord delivers `READY` and `INTERACTION_CREATE` without subscribing to `GUILD_MESSAGES` or `MESSAGE_CONTENT`, keeping `[OOC]` traffic out of daemon memory (`ADR-0002`).
 - **Ephemeral Responses:** All Slash Command confirmations and errors use `EPHEMERAL` (`flags: 64`) so bot output never pollutes `[IC]` transcripts or `rp-mirror--<server-slug>`.
 - **Least-Privilege:** Every restricted room created or updated by `/create` or `/invite` preserves the bot's explicit overwrite (`ADR-0001`).
@@ -148,6 +152,7 @@ docker stop thevoid-daemon
 ## Troubleshooting
 
 - **`credential file ... has mode XXXX; expected 0600 strictly`**: Run `chmod 600` on `<server-slug>.env` and ensure the file is readable by UID `1000` inside the container.
+- **Startup Slash Command sync failed (daemon exits `1` before connecting)**: Check `.thevoid.json` (`guild_id`, `enabled_commands`, `locale`) and `DISCORD_BOT_TOKEN` / `applications.commands` scope. Invalid configuration or Discord `401`/API errors fail loud without reconnection loops; tokens are never printed.
 - **`requires the optional 'websockets' dependency`**: Reinstall with `pip install '.[daemon]'` or rebuild using the provided `Dockerfile`.
 - **Fatal Gateway close codes (daemon exits non-zero immediately without retrying)**:
   - `4004`: Authentication failed — verify `DISCORD_BOT_TOKEN` in `<server-slug>.env`.

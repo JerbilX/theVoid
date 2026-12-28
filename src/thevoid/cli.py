@@ -79,6 +79,9 @@ from thevoid.cli_handlers import (
     _handle_channel,
     _handle_maintenance,
     _split_ids,
+    redact_discord_error,
+    skip_command_sync_requested,
+    sync_daemon_commands,
 )
 from thevoid.cli_parser import register_subparsers
 
@@ -566,11 +569,28 @@ def _handle_daemon(args: argparse.Namespace) -> int:
     manifest = require_manifest(args.manifest)
     credentials = require_credentials(manifest)
     client = DiscordClient(credentials.bot_token)
+    if skip_command_sync_requested(bool(getattr(args, "skip_command_sync", False))):
+        print(
+            "skipping startup Slash Command sync "
+            "(--skip-command-sync or THEVOID_SKIP_COMMAND_SYNC)"
+        )
+    else:
+        synced = sync_daemon_commands(manifest, credentials, client)
+        names = ", ".join(
+            f"/{entry.get('name')}" for entry in synced if isinstance(entry, dict)
+        ) or "none"
+        print(
+            f"synced {len(synced)} guild command(s) for guild {manifest.guild_id} "
+            f"({manifest.locale}): {names}"
+        )
     gateway = GatewayClient(client, credentials.bot_token)
     register_slash_command_handlers(
         gateway, client, manifest, credentials=credentials
     )
-    asyncio.run(_run_daemon(gateway))
+    try:
+        asyncio.run(_run_daemon(gateway))
+    except DiscordAPIError as exc:
+        raise redact_discord_error(exc, credentials.bot_token) from None
     return 0
 
 

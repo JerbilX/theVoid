@@ -365,9 +365,18 @@ def register_subparsers(subparsers: Any) -> None:
     )
     commands_sync.add_argument("--client-id", default=None)
 
-    subparsers.add_parser(
+    daemon_parser = subparsers.add_parser(
         "daemon",
         help="run the optional Discord Gateway v10 daemon (requires theVoid[daemon])",
+    )
+    daemon_parser.add_argument(
+        "--skip-command-sync",
+        action="store_true",
+        dest="skip_command_sync",
+        help=(
+            "skip the one-time startup Slash Command sync for debugging "
+            "(also available via THEVOID_SKIP_COMMAND_SYNC=1)"
+        ),
     )
 
     subparsers.add_parser(
