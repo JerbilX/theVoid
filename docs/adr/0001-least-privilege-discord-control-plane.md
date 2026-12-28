@@ -118,3 +118,16 @@ Onboarding remains **zero-touch** for permissions via the OAuth2 install URL, wi
 - On pre-existing servers, the single unavoidable manual post-install step is dragging the bot's managed role **once** above every manageable role and below the `owner_id` role. On new/empty servers, installing first and creating roles afterward places them beneath the bot automatically.
 - Kicking and re-inviting the bot does **not** fix role position and risks destroying per-member bot overwrites on restricted channels.
 - `theVoid doctor` (`role_hierarchy`) lists any non-owner-top roles sitting above the bot so operators can spot manageable roles blocked by hierarchy without breaking the `owner_id` check.
+
+## Addendum — 2026-12-28 (Live SBC Rollout)
+
+During the live restructuring rollout on Sentinel Black Candle (`@everyone` has thread creation disabled), Discord rejected creating `#changelog` and applying `READ_ONLY_DENY` overwrites with HTTP `403` (`discord_code=50013`) because `CREATE_PUBLIC_THREADS` (`1 << 35`) and `CREATE_PRIVATE_THREADS` (`1 << 36`) were absent from both `@everyone` and `LEAST_PRIVILEGE`.
+
+`LEAST_PRIVILEGE` is expanded with those two named constants while `ADMINISTRATOR` (`1 << 3`) remains strictly forbidden and `@everyone` remains closed:
+
+| Constant | Bit | Value |
+| --- | --- | --- |
+| `CREATE_PUBLIC_THREADS` | 35 | `34359738368` |
+| `CREATE_PRIVATE_THREADS` | 36 | `68719476736` |
+
+Updated aggregate Least-Privilege mask: `2815145239768080` (`2815042160552976 | 34359738368 | 68719476736`).
