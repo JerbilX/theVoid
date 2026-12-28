@@ -12,6 +12,7 @@ from thevoid.channel_core import READ_ONLY_DENY
 from thevoid.cli import main
 from thevoid.config import Manifest
 from thevoid.discord_client import DiscordClient
+from thevoid.forum_migration import _format_message_block
 from thevoid.permissions import (
     BOT_OVERWRITE_ALLOW,
     SEND_MESSAGES,
@@ -440,6 +441,65 @@ class ForumMigrationTests(unittest.TestCase):
         self.assertEqual(len(directory_thread), 1)
         self.assertEqual(len(client.thread_creates), 1)
 
+    def test_ignores_thread_created_system_messages(self):
+        history = base_history()
+        history["src1"].insert(
+            1,
+            {
+                "id": "4",
+                "type": 18,
+                "timestamp": "2024-01-01T10:00:30+00:00",
+                "content": "The Door Left Ajar https://discord.com/channels/guild1/thread9",
+                "author": {"id": "u9", "username": "keeper"},
+                "attachments": [],
+                "embeds": [],
+            },
+        )
+        client = FakeForumClient(
+            channels=base_channels(),
+            message_history=history,
+        )
+        result = migrate_channel_to_forum(
+            client,
+            make_manifest(ranks={"initiate": "rank1"}),
+            source_channel_id="src1",
+            dry_run=True,
+        )
+        self.assertEqual(result["thread_count"], 2)
+        self.assertEqual(result["threads"][0]["source_message_ids"], ["1", "2"])
+        self.assertEqual(result["threads"][1]["source_message_ids"], ["3"])
+        self.assertEqual(result["attachments"], 1)
+        self.assertEqual(result["urls"], 3)
+        self.assertNotIn(
+            "The Door Left Ajar",
+            json.dumps(result["threads"], ensure_ascii=False),
+        )
+        self.assertNotIn(
+            "The Door Left Ajar",
+            json.dumps(result["directory_entries"], ensure_ascii=False),
+        )
+
+    def test_merges_consecutive_author_messages_without_repeating_headers(self):
+        client = FakeForumClient(
+            channels=base_channels(),
+            message_history=base_history(),
+        )
+        migrate_channel_to_forum(
+            client,
+            make_manifest(ranks={"initiate": "rank1"}),
+            source_channel_id="src1",
+        )
+        alice_content = client.thread_creates[0]["content"]
+        self.assertEqual(alice_content.count("Alicia (@alice):"), 1)
+        self.assertEqual(
+            alice_content.count("[2024-01-01T10:00:00+00:00]"), 1
+        )
+        self.assertNotIn("2024-01-01T10:01:00+00:00", alice_content)
+        self.assertIn("Alice profile intro https://example.com/alice", alice_content)
+        self.assertIn("https://cdn.example/portrait.png", alice_content)
+        self.assertIn("Alice second line", alice_content)
+        self.assertIn("[embed] Sheet", alice_content)
+
     def test_rejects_more_than_twenty_tags_before_mutating(self):
         client = FakeForumClient(
             channels=base_channels(),
@@ -474,6 +534,50 @@ class ForumMigrationTests(unittest.TestCase):
 
 
 DIRECTORY_NAME = "📋 Character Directory"
+
+
+class FormatMessageBlockTests(unittest.TestCase):
+    def message(self):
+        return {
+            "id": "7",
+            "timestamp": "2024-01-01T10:00:00+00:00",
+            "content": "Hola 🐉 https://example.com/alice",
+            "author": {"id": "u1", "username": "alice", "global_name": "Alicia"},
+            "attachments": [
+                {
+                    "filename": "mapa 🗺️.png",
+                    "url": "https://cdn.example/mapa.png",
+                }
+            ],
+            "embeds": [],
+        }
+
+    def test_omitting_header_preserves_text_emojis_and_attachment_links(self):
+        block, content, annotations = _format_message_block(
+            self.message(), "7", include_header=False
+        )
+        self.assertEqual(content, "Hola 🐉 https://example.com/alice")
+        self.assertEqual(
+            annotations,
+            ["[attachment] mapa 🗺️.png: https://cdn.example/mapa.png"],
+        )
+        self.assertEqual(
+            block,
+            "Hola 🐉 https://example.com/alice\n"
+            "[attachment] mapa 🗺️.png: https://cdn.example/mapa.png",
+        )
+        self.assertNotIn("Alicia", block)
+        self.assertNotIn("2024-01-01T10:00:00+00:00", block)
+
+    def test_default_header_includes_timestamp_and_author(self):
+        block, content, annotations = _format_message_block(self.message(), "7")
+        self.assertEqual(content, "Hola 🐉 https://example.com/alice")
+        self.assertEqual(len(annotations), 1)
+        self.assertTrue(
+            block.startswith("[2024-01-01T10:00:00+00:00] Alicia (@alice):\n")
+        )
+        self.assertIn("Hola 🐉 https://example.com/alice", block)
+        self.assertIn("https://cdn.example/mapa.png", block)
 
 
 class ForumMigrationCliTests(unittest.TestCase):

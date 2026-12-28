@@ -36,6 +36,7 @@ from thevoid.roles import _declared_rank_role_ids
 MAX_FORUM_TAGS = 20
 DEFAULT_FORUM_LAYOUT = 1
 DEFAULT_FORUM_SORT_ORDER = 1
+THREAD_CREATED_MESSAGE_TYPE = 18
 DIRECTORY_TAG_NAME = "Directory"
 DIRECTORY_THREAD_NAME = "📋 Character Directory"
 DIRECTORY_FLAG_PINNED = 1 << 1
@@ -252,7 +253,10 @@ def _resolve_admin_role_id(
 
 
 def _format_message_block(
-    message: Mapping[str, Any], message_id: str
+    message: Mapping[str, Any],
+    message_id: str,
+    *,
+    include_header: bool = True,
 ) -> tuple[str, str, list[str]]:
     timestamp = str(message.get("timestamp") or "").strip() or "unknown timestamp"
     author = _author_label(dict(message), message_id)
@@ -264,12 +268,15 @@ def _format_message_block(
             f"source message {message_id} content must be a string, got {content!r}"
         )
     annotations = _attachment_lines(dict(message), message_id)
-    header = f"[{timestamp}] {author}:"
+    header = f"[{timestamp}] {author}:" if include_header else ""
     body = content
     if annotations:
         annotation_block = "\n".join(annotations)
         body = f"{body}\n{annotation_block}" if body else annotation_block
-    block = f"{header}\n{body}" if body else header
+    if header and body:
+        block = f"{header}\n{body}"
+    else:
+        block = header or body
     return block, content, annotations
 
 
@@ -319,6 +326,15 @@ def _plan_profile_threads(messages: list[dict[str, Any]]) -> tuple[list[dict[str
         message_id = str(message.get("id") or "").strip()
         if not message_id:
             raise ChannelError("source channel message is missing id")
+        message_type = message.get("type", 0)
+        if message_type is None:
+            message_type = 0
+        if isinstance(message_type, bool) or not isinstance(message_type, int):
+            raise ChannelError(
+                f"source message {message_id} type must be an integer, got {message_type!r}"
+            )
+        if message_type == THREAD_CREATED_MESSAGE_TYPE:
+            continue
         author = message.get("author")
         if author is None:
             author = {}
@@ -327,7 +343,10 @@ def _plan_profile_threads(messages: list[dict[str, Any]]) -> tuple[list[dict[str
         author_id = str(author.get("id") or "").strip()
         label = _author_label(message, message_id)
         group_key = author_id or label
-        block, content, annotations = _format_message_block(message, message_id)
+        is_continuation = current is not None and current["key"] == group_key
+        block, content, annotations = _format_message_block(
+            message, message_id, include_header=not is_continuation
+        )
         attachments = message.get("attachments") or []
         if not isinstance(attachments, list):
             raise ChannelError(
@@ -336,7 +355,7 @@ def _plan_profile_threads(messages: list[dict[str, Any]]) -> tuple[list[dict[str
         attachment_count += len(attachments)
         url_source = "\n".join([content, *annotations])
         url_count += len(_URL_RE.findall(url_source))
-        if current is None or current["key"] != group_key:
+        if not is_continuation:
             current = {
                 "key": group_key,
                 "author_id": author_id or None,
@@ -346,7 +365,8 @@ def _plan_profile_threads(messages: list[dict[str, Any]]) -> tuple[list[dict[str
             }
             groups.append(current)
         current["source_message_ids"].append(message_id)
-        current["blocks"].append(block)
+        if block:
+            current["blocks"].append(block)
 
     planned: list[dict[str, Any]] = []
     for group in groups:
