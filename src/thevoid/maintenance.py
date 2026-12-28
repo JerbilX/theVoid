@@ -37,7 +37,10 @@ MAINTENANCE_DENY = (
 
 SNAPSHOT_FILENAME = "maintenance_snapshot.json"
 SNAPSHOT_VERSION = 1
-STATUS_CHANNEL_NAME = "server-status"
+STATUS_CHANNEL_NAMES = {
+    "en": "notices",
+    "es": "avisos",
+}
 MANAGED_CHANNEL_TYPES = frozenset(CHANNEL_TYPES.values())
 MESSAGE_CONTENT_LIMIT = 2000
 
@@ -180,19 +183,29 @@ def _normalize_status_name(value: Any) -> str:
     return text
 
 
-def _require_top_level_text_channel(channel: dict[str, Any], channel_id: str) -> None:
+def _status_channel_name(locale: str) -> str:
+    if locale not in STATUS_CHANNEL_NAMES:
+        raise MaintenanceError(
+            f"unsupported locale {locale!r}; expected one of {tuple(STATUS_CHANNEL_NAMES)}"
+        )
+    return STATUS_CHANNEL_NAMES[locale]
+
+
+def _require_top_level_text_channel(
+    channel: dict[str, Any], channel_id: str, channel_name: str
+) -> None:
     parent_raw = channel.get("parent_id")
     parent_id = "" if parent_raw is None else str(parent_raw).strip()
     if parent_id:
         raise MaintenanceError(
             f"channel {channel_id} is not top-level (parent_id={parent_id}); "
-            f"#{STATUS_CHANNEL_NAME} must have no parent_id"
+            f"#{channel_name} must have no parent_id"
         )
     channel_type = _channel_type(channel, channel_id)
     if channel_type != CHANNEL_TYPES["text"]:
         raise MaintenanceError(
             f"channel {channel_id} has type {channel_type}; "
-            f"#{STATUS_CHANNEL_NAME} must be a text channel (type 0)"
+            f"#{channel_name} must be a text channel (type 0)"
         )
 
 
@@ -201,14 +214,15 @@ def _resolve_status_channel(
     explicit: str | None,
     *,
     allow_create: bool,
+    default_name: str,
 ) -> tuple[str | None, dict[str, Any] | None, str]:
     if explicit is not None and str(explicit).strip():
         target = str(explicit).strip()
         for channel_id, channel in channels:
             if channel_id == target:
-                _require_top_level_text_channel(channel, channel_id)
+                _require_top_level_text_channel(channel, channel_id, default_name)
                 return channel_id, channel, _normalize_status_name(
-                    channel.get("name") or STATUS_CHANNEL_NAME
+                    channel.get("name") or default_name
                 )
         wanted = _normalize_status_name(target)
         matches = [
@@ -223,7 +237,7 @@ def _resolve_status_channel(
             )
         if matches:
             channel_id, channel = matches[0]
-            _require_top_level_text_channel(channel, channel_id)
+            _require_top_level_text_channel(channel, channel_id, wanted)
             return channel_id, channel, _normalize_status_name(channel.get("name"))
         if target.isdigit():
             raise MaintenanceError(
@@ -244,22 +258,22 @@ def _resolve_status_channel(
     matches = [
         (channel_id, channel)
         for channel_id, channel in channels
-        if _normalize_status_name(channel.get("name")) == STATUS_CHANNEL_NAME
+        if _normalize_status_name(channel.get("name")) == default_name
     ]
     if len(matches) > 1:
         raise MaintenanceError(
-            f"multiple channels are named #{STATUS_CHANNEL_NAME}: "
+            f"multiple channels are named #{default_name}: "
             f"{', '.join(match[0] for match in matches)}"
         )
     if matches:
         channel_id, channel = matches[0]
-        _require_top_level_text_channel(channel, channel_id)
-        return channel_id, channel, STATUS_CHANNEL_NAME
+        _require_top_level_text_channel(channel, channel_id, default_name)
+        return channel_id, channel, default_name
     if not allow_create:
         raise MaintenanceError(
-            f"could not locate #{STATUS_CHANNEL_NAME} in the guild to publish the notice"
+            f"could not locate #{default_name} in the guild to publish the notice"
         )
-    return None, None, STATUS_CHANNEL_NAME
+    return None, None, default_name
 
 
 def _desired_status_topic(channel: dict[str, Any] | None, locale: str) -> str:
@@ -543,7 +557,10 @@ def enable_maintenance(
     channels = _fetch_guild_channels(client, guild_id)
     bot_id = _bot_id(client)
     status_id, status_channel_obj, status_name = _resolve_status_channel(
-        channels, status_channel, allow_create=True
+        channels,
+        status_channel,
+        allow_create=True,
+        default_name=_status_channel_name(manifest.locale),
     )
     desired_topic = _desired_status_topic(status_channel_obj, manifest.locale)
 
@@ -761,11 +778,16 @@ def disable_maintenance(
     explicit_status = status_channel if status_channel is not None else None
     if explicit_status is not None and str(explicit_status).strip():
         status_id, _, _ = _resolve_status_channel(
-            channels, explicit_status, allow_create=False
+            channels,
+            explicit_status,
+            allow_create=False,
+            default_name=_status_channel_name(manifest.locale),
         )
     elif snapshot_status_id and str(snapshot_status_id).strip() in channels_by_id:
         status_id = str(snapshot_status_id).strip()
-        _require_top_level_text_channel(channels_by_id[status_id], status_id)
+        _require_top_level_text_channel(
+            channels_by_id[status_id], status_id, _status_channel_name(manifest.locale)
+        )
     else:
         snapshot_status_name = snapshot.get("status_channel_name")
         fallback = None
@@ -775,6 +797,7 @@ def disable_maintenance(
             channels,
             fallback,
             allow_create=False,
+            default_name=_status_channel_name(manifest.locale),
         )
 
     notice_published = False
