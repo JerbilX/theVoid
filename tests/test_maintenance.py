@@ -144,7 +144,7 @@ def synthetic_channels():
         {
             "id": "205",
             "guild_id": GUILD_ID,
-            "name": "server-status",
+            "name": "notices",
             "type": 0,
             "topic": "[OOC] Server status and maintenance notices",
             "permission_overwrites": [
@@ -187,6 +187,15 @@ class MaintenanceTestCase(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.state = self.root / "state"
 
+    def _reset_state(self):
+        if self.state.exists():
+            for path in sorted(self.state.rglob("*"), reverse=True):
+                if path.is_file():
+                    path.unlink()
+                elif path.is_dir():
+                    path.rmdir()
+            self.state.rmdir()
+
     def _channel(self, client, channel_id):
         for channel in client.channels:
             if str(channel["id"]) == str(channel_id):
@@ -227,6 +236,7 @@ class MaintenanceTestCase(unittest.TestCase):
         self.assertEqual(len(client.create_message_calls), 1)
         notice_channel, notice, _ = client.create_message_calls[0]
         self.assertEqual(notice_channel, "205")
+        self.assertEqual(result["status_channel_name"], "notices")
         self.assertIn("Maintenance mode enabled", notice)
         self.assertIn("scheduled update", notice)
 
@@ -388,39 +398,78 @@ class MaintenanceTestCase(unittest.TestCase):
         self.assertIn("205", dry_off["restored"])
 
     def test_localized_notice_and_status_channel_creation(self):
-        manifest = write_manifest(self.root, locale="es", ranks={"player": RANK_ROLE_ID})
-        channels = [c for c in synthetic_channels() if c["id"] != "205"]
-        client = FakeMaintenanceClient(channels)
-        result = enable_maintenance(
-            client, manifest, reason="actualización", state_dir=self.state
+        cases = (
+            (
+                "es",
+                "avisos",
+                "Mantenimiento activado",
+                "Mantenimiento finalizado",
+                "actualización",
+            ),
+            (
+                "en",
+                "notices",
+                "Maintenance mode enabled",
+                "Maintenance mode disabled",
+                "update",
+            ),
         )
-        self.assertTrue(result["status_channel_created"])
-        self.assertEqual(len(client.create_channel_calls), 1)
-        _, payload = client.create_channel_calls[0]
-        self.assertEqual(payload["name"], "server-status")
-        self.assertEqual(payload["type"], 0)
-        self.assertTrue(payload["topic"].startswith("[OOC] "))
-        created = self._channel(client, result["status_channel_id"])
-        self.assertEqual(created["name"], "server-status")
-        self.assertIsNone(created.get("parent_id"))
-        created_everyone = self._overwrite_for(
-            created["permission_overwrites"], EVERYONE_ID
-        )
-        self.assertEqual(
-            int(created_everyone["deny"]) & MAINTENANCE_DENY, MAINTENANCE_DENY
-        )
-        created_bot = self._overwrite_for(created["permission_overwrites"], BOT_ID, 1)
-        self.assertEqual(
-            int(created_bot["allow"]) & BOT_OVERWRITE_ALLOW, BOT_OVERWRITE_ALLOW
-        )
-        self.assertEqual(client.pin_calls, [])
-        self.assertIn("Mantenimiento activado", client.create_message_calls[0][1])
-        self.assertIn("Motivo: actualización", client.create_message_calls[0][1])
+        for locale, expected_name, expected_on, expected_off, reason in cases:
+            with self.subTest(locale=locale):
+                self._reset_state()
+                manifest = write_manifest(
+                    self.root, locale=locale, ranks={"player": RANK_ROLE_ID}
+                )
+                channels = [c for c in synthetic_channels() if c["id"] != "205"]
+                channels.append(
+                    {
+                        "id": "207",
+                        "guild_id": GUILD_ID,
+                        "name": "server-status",
+                        "type": 0,
+                        "topic": "[OOC] Legacy status channel",
+                        "permission_overwrites": [],
+                    }
+                )
+                client = FakeMaintenanceClient(channels)
+                result = enable_maintenance(
+                    client, manifest, reason=reason, state_dir=self.state
+                )
+                self.assertTrue(result["status_channel_created"])
+                self.assertEqual(result["status_channel_name"], expected_name)
+                self.assertEqual(len(client.create_channel_calls), 1)
+                _, payload = client.create_channel_calls[0]
+                self.assertEqual(payload["name"], expected_name)
+                self.assertEqual(payload["type"], 0)
+                self.assertTrue(payload["topic"].startswith("[OOC] "))
+                created = self._channel(client, result["status_channel_id"])
+                self.assertEqual(created["name"], expected_name)
+                self.assertIsNone(created.get("parent_id"))
+                created_everyone = self._overwrite_for(
+                    created["permission_overwrites"], EVERYONE_ID
+                )
+                self.assertEqual(
+                    int(created_everyone["deny"]) & MAINTENANCE_DENY, MAINTENANCE_DENY
+                )
+                created_bot = self._overwrite_for(
+                    created["permission_overwrites"], BOT_ID, 1
+                )
+                self.assertEqual(
+                    int(created_bot["allow"]) & BOT_OVERWRITE_ALLOW, BOT_OVERWRITE_ALLOW
+                )
+                self.assertEqual(client.pin_calls, [])
+                legacy = self._channel(client, "207")
+                self.assertEqual(legacy["name"], "server-status")
+                notice_channel, notice, _ = client.create_message_calls[0]
+                self.assertEqual(notice_channel, result["status_channel_id"])
+                self.assertIn(expected_on, notice)
+                label = "Motivo" if locale == "es" else "Reason"
+                self.assertIn(f"{label}: {reason}", notice)
 
-        off = disable_maintenance(client, manifest, state_dir=self.state)
-        self.assertTrue(off["snapshot_deleted"])
-        self.assertIn("Mantenimiento finalizado", client.create_message_calls[1][1])
-        self.assertEqual(client.pin_calls, [])
+                off = disable_maintenance(client, manifest, state_dir=self.state)
+                self.assertTrue(off["snapshot_deleted"])
+                self.assertIn(expected_off, client.create_message_calls[1][1])
+                self.assertEqual(client.pin_calls, [])
 
     def test_denied_bits_include_all_required_permissions(self):
         self.assertEqual(
