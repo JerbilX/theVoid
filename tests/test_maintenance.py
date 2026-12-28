@@ -238,6 +238,7 @@ class MaintenanceTestCase(unittest.TestCase):
         self.assertEqual(notice_channel, "205")
         self.assertEqual(result["status_channel_name"], "notices")
         self.assertIn("Maintenance mode enabled", notice)
+        self.assertIn("The Void seals the gates", notice)
         self.assertIn("scheduled update", notice)
 
         room = self._channel(client, "201")
@@ -273,6 +274,7 @@ class MaintenanceTestCase(unittest.TestCase):
         self.assertEqual(client.pin_calls, [])
         self.assertEqual(len(client.create_message_calls), 2)
         self.assertIn("Maintenance mode disabled", client.create_message_calls[1][1])
+        self.assertIn("The gates reopen", client.create_message_calls[1][1])
         for channel in original:
             restored = self._channel(client, channel["id"])
             self.assertEqual(restored["permission_overwrites"], channel["permission_overwrites"])
@@ -442,6 +444,10 @@ class MaintenanceTestCase(unittest.TestCase):
                 self.assertEqual(payload["name"], expected_name)
                 self.assertEqual(payload["type"], 0)
                 self.assertTrue(payload["topic"].startswith("[OOC] "))
+                self.assertIn(
+                    "vacío eterno" if locale == "es" else "eternal void",
+                    payload["topic"],
+                )
                 created = self._channel(client, result["status_channel_id"])
                 self.assertEqual(created["name"], expected_name)
                 self.assertIsNone(created.get("parent_id"))
@@ -463,12 +469,24 @@ class MaintenanceTestCase(unittest.TestCase):
                 notice_channel, notice, _ = client.create_message_calls[0]
                 self.assertEqual(notice_channel, result["status_channel_id"])
                 self.assertIn(expected_on, notice)
+                self.assertIn(
+                    "El Vacío cierra las puertas"
+                    if locale == "es"
+                    else "The Void seals the gates",
+                    notice,
+                )
                 label = "Motivo" if locale == "es" else "Reason"
                 self.assertIn(f"{label}: {reason}", notice)
 
                 off = disable_maintenance(client, manifest, state_dir=self.state)
                 self.assertTrue(off["snapshot_deleted"])
                 self.assertIn(expected_off, client.create_message_calls[1][1])
+                self.assertIn(
+                    "Las puertas vuelven a abrirse"
+                    if locale == "es"
+                    else "The gates reopen",
+                    client.create_message_calls[1][1],
+                )
                 self.assertEqual(client.pin_calls, [])
 
     def test_denied_bits_include_all_required_permissions(self):

@@ -149,6 +149,7 @@ class TemplateTests(unittest.TestCase):
             ranks={"Initiate": "Newcomer", "Member": "Full player"},
         )
         self.assertIn("Welcome to Example Realm", en)
+        self.assertIn("You have crossed into the Void", en)
         self.assertIn("Rank overview", en)
         self.assertIn("**Initiate**: Newcomer", en)
         self.assertIn("**Member**: Full player", en)
@@ -163,6 +164,7 @@ class TemplateTests(unittest.TestCase):
             ranks=["Iniciado: recién llegado", "Miembro: jugador pleno"],
         )
         self.assertIn("Bienvenido/a a Reino Ejemplo", es)
+        self.assertIn("Has cruzado el umbral del Vacío", es)
         self.assertIn("Resumen de rangos", es)
         self.assertIn("- Iniciado: recién llegado", es)
         self.assertIn("- Miembro: jugador pleno", es)
@@ -173,8 +175,10 @@ class TemplateTests(unittest.TestCase):
     def test_welcome_without_ranks_uses_neutral_default_without_hardcoding(self):
         en = render_message("welcome", "en")
         self.assertIn("published by the server staff", en)
+        self.assertIn("You have crossed into the Void", en)
         es = render_message("welcome", "es")
         self.assertIn("publicados por el staff del servidor", es)
+        self.assertIn("Has cruzado el umbral del Vacío", es)
         for text in (en, es):
             self.assertNotIn("initiate", text.lower())
             self.assertNotIn("officer", text.lower())
@@ -193,6 +197,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("`[OOC]`", en)
         self.assertIn("In-Character", en)
         self.assertIn("Out-Of-Character", en)
+        self.assertIn("watched from the shadows", en)
         self.assertNotIn("mirror", en.lower())
 
         es = render_message(
@@ -206,6 +211,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("`[IC]`", es)
         self.assertIn("`[OOC]`", es)
         self.assertIn("mantenete en personaje", es)
+        self.assertIn("observa desde las sombras", es)
         self.assertNotIn("Area guide", es)
         self.assertNotIn("mirror", es.lower())
 

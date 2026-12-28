@@ -32,12 +32,12 @@ MESSAGES_PAGE_LIMIT = 100
 
 PINNED_NOTICES = {
     "en": {
-        "ic": "**[IC] In-Character channel.** Keep roleplay in character.",
-        "ooc": "**[OOC] Out-Of-Character channel.** Coordination only.",
+        "ic": "**[IC] In-Character channel.** The shadows watch: keep roleplay in character.",
+        "ooc": "**[OOC] Out-Of-Character channel.** Keep this ground quiet: coordination only.",
     },
     "es": {
-        "ic": "**Canal [IC] (In-Character).** Mantené el roleplay en personaje.",
-        "ooc": "**Canal [OOC] (Out-Of-Character).** Solo coordinación.",
+        "ic": "**Canal [IC] (In-Character).** Las sombras observan: mantené el roleplay en personaje.",
+        "ooc": "**Canal [OOC] (Out-Of-Character).** Guardá silencio aquí: solo coordinación.",
     },
 }
 
@@ -49,19 +49,19 @@ IC_TEMPLATES = MappingProxyType(
                 "default_restricted": False,
                 "topic": MappingProxyType(
                     {
-                        "en": "General roleplay scene",
-                        "es": "Escena general de rol",
+                        "en": "Open roleplay scene in the penumbra",
+                        "es": "Escena abierta de rol en la penumbra",
                     }
                 ),
                 "guide": MappingProxyType(
                     {
                         "en": (
-                            "Open scene for shared roleplay; use `[OOC]` for "
-                            "out-of-character notes."
+                            "Open scene for shared roleplay in the penumbra; "
+                            "use `[OOC]` for out-of-character notes."
                         ),
                         "es": (
-                            "Escena abierta para roleplay compartido; usá `[OOC]` "
-                            "para notas fuera de personaje."
+                            "Escena abierta para roleplay compartido en la penumbra; "
+                            "usá `[OOC]` para notas fuera de personaje."
                         ),
                     }
                 ),
@@ -72,19 +72,19 @@ IC_TEMPLATES = MappingProxyType(
                 "default_restricted": False,
                 "topic": MappingProxyType(
                     {
-                        "en": "Tavern and social meeting point",
-                        "es": "Taberna y punto de encuentro social",
+                        "en": "Tavern at the edge of the abyss",
+                        "es": "Taberna al borde del abismo",
                     }
                 ),
                 "guide": MappingProxyType(
                     {
                         "en": (
-                            "Social hub for casual encounters; use `[OOC]` for "
-                            "out-of-character coordination."
+                            "Social hub for casual encounters at the edge of the abyss; "
+                            "use `[OOC]` for out-of-character coordination."
                         ),
                         "es": (
-                            "Punto de encuentro para escenas casuales; usá `[OOC]` "
-                            "para coordinación fuera de personaje."
+                            "Punto de encuentro para escenas casuales al borde del "
+                            "abismo; usá `[OOC]` para coordinación fuera de personaje."
                         ),
                     }
                 ),
@@ -95,19 +95,19 @@ IC_TEMPLATES = MappingProxyType(
                 "default_restricted": True,
                 "topic": MappingProxyType(
                     {
-                        "en": "Private plot and closed scene",
-                        "es": "Trama privada y escena cerrada",
+                        "en": "Private plot in the shadows",
+                        "es": "Trama privada entre las sombras",
                     }
                 ),
                 "guide": MappingProxyType(
                     {
                         "en": (
-                            "Closed storyline room for invited players; use `[OOC]` "
-                            "for out-of-character coordination."
+                            "Closed storyline room for invited players in the shadows; "
+                            "use `[OOC]` for out-of-character coordination."
                         ),
                         "es": (
-                            "Sala de trama cerrada para jugadores invitados; usá `[OOC]` "
-                            "para coordinación fuera de personaje."
+                            "Sala de trama cerrada para jugadores invitados entre las "
+                            "sombras; usá `[OOC]` para coordinación fuera de personaje."
                         ),
                     }
                 ),

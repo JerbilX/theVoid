@@ -175,7 +175,8 @@ class ChangelogEnsureTests(unittest.TestCase):
         client = FakeChangelogClient()
         ensure_changelog_channel(client, make_manifest(locale="es"))
         self.assertIn("[OOC]", client.messages[0][1])
-        self.assertIn("Solo coordinación", client.messages[0][1])
+        self.assertIn("solo coordinación", client.messages[0][1])
+        self.assertIn("Guardá silencio aquí", client.messages[0][1])
         self.assertNotIn("Coordination only", client.messages[0][1])
 
     def test_normalizes_existing_channel_and_is_idempotent(self):

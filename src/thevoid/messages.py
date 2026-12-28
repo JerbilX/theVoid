@@ -14,8 +14,14 @@ MESSAGE_TYPES = ("welcome", "area_guide", "notice")
 
 DEFAULT_RANK_SUMMARIES = MappingProxyType(
     {
-        "en": "Rank roles and requirements are published by the server staff.",
-        "es": "Los rangos y sus requisitos son publicados por el staff del servidor.",
+        "en": (
+            "Rank roles and requirements are published by the server staff; the "
+            "guild does not grant them lightly."
+        ),
+        "es": (
+            "Los rangos y sus requisitos son publicados por el staff del servidor; "
+            "el gremio no los concede a la ligera."
+        ),
     }
 )
 
@@ -29,7 +35,8 @@ MESSAGE_TEMPLATES = MappingProxyType(
                     "### Rank overview\n"
                     "{ranks}\n\n"
                     "### Channel tags\n"
-                    "- `[IC]` channels are in-character spaces: keep roleplay in character.\n"
+                    "- `[IC]` channels are in-character spaces: keep roleplay in "
+                    "character under the Veil.\n"
                     "- `[OOC]` channels are for out-of-character coordination.\n\n"
                     "Read the pinned guide in each channel before posting."
                 ),
@@ -37,7 +44,8 @@ MESSAGE_TEMPLATES = MappingProxyType(
                     "## Area guide: {area}\n\n"
                     "{purpose}\n\n"
                     "### Tags and etiquette\n"
-                    "- `[IC]` (In-Character): stay in character and keep scenes readable.\n"
+                    "- `[IC]` (In-Character): stay in character; every scene is watched "
+                    "from the shadows.\n"
                     "- `[OOC]` (Out-Of-Character): coordination, questions and meta discussion.\n\n"
                     "Follow the pinned rules for this area."
                 ),
@@ -53,7 +61,7 @@ MESSAGE_TEMPLATES = MappingProxyType(
                     "{ranks}\n\n"
                     "### Etiquetas de canal\n"
                     "- Los canales `[IC]` son espacios en personaje: mantené el roleplay "
-                    "en personaje.\n"
+                    "en personaje bajo el velo.\n"
                     "- Los canales `[OOC]` son para coordinación fuera de personaje.\n\n"
                     "Leé la guía fijada en cada canal antes de publicar."
                 ),
@@ -61,7 +69,8 @@ MESSAGE_TEMPLATES = MappingProxyType(
                     "## Guía de área: {area}\n\n"
                     "{purpose}\n\n"
                     "### Etiquetas y convivencia\n"
-                    "- `[IC]` (In-Character): mantenete en personaje y hacé las escenas legibles.\n"
+                    "- `[IC]` (In-Character): mantenete en personaje; cada escena se "
+                    "observa desde las sombras.\n"
                     "- `[OOC]` (Out-Of-Character): coordinación, preguntas y charla meta.\n\n"
                     "Seguí las reglas fijadas para esta área."
                 ),
@@ -191,10 +200,11 @@ def render_message(
             or ("este servidor" if normalized_locale == "es" else "this server")
         )
         values["intro"] = _optional_text(intro, "intro") or (
-            "¡Bienvenido/a! Revisá las etiquetas de canal y las guías fijadas "
-            "antes de participar."
+            "Has cruzado el umbral del Vacío. Mantené tu juramento y revisá las "
+            "etiquetas de canal y las guías fijadas antes de participar."
             if normalized_locale == "es"
-            else "Welcome! Review the channel tags and pinned guides before participating."
+            else "You have crossed into the Void. Keep your oath and review the "
+            "channel tags and pinned guides before participating."
         )
         values["ranks"] = _format_ranks(ranks, normalized_locale)
     elif kind == "area_guide":
@@ -203,13 +213,15 @@ def render_message(
             or ("esta área" if normalized_locale == "es" else "this area")
         )
         values["purpose"] = _optional_text(purpose, "purpose") or (
-            "Usá esta área según el propósito de su categoría y las reglas fijadas."
+            "Usá esta área según el propósito de su categoría y las reglas fijadas "
+            "del gremio."
             if normalized_locale == "es"
-            else "Use this area according to its category purpose and pinned rules."
+            else "Use this area according to its category purpose and the guild's "
+            "pinned rules."
         )
     else:
         values["title"] = _optional_text(title, "title") or (
-            "Aviso" if normalized_locale == "es" else "Notice"
+            "Aviso de las sombras" if normalized_locale == "es" else "Notice from the shadows"
         )
         raw_body = body if body is not None else text
         if not isinstance(raw_body, str) or not raw_body.strip():

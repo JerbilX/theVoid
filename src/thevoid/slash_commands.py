@@ -54,7 +54,7 @@ class SlashCommandError(Exception):
 _COMMAND_TEXT = {
     "en": {
         "create": {
-            "description": "Create a managed [IC] roleplay channel",
+            "description": "Create a managed [IC] roleplay channel in the shadows",
             "name": "Name of the new [IC] roleplay channel",
             "template": "Thematic channel template",
             "restricted": "Restrict visibility to invited players",
@@ -66,21 +66,21 @@ _COMMAND_TEXT = {
             },
         },
         "invite": {
-            "description": "Invite a player to a restricted [IC] channel",
+            "description": "Summon a player into a restricted [IC] channel",
             "user": "Member to grant access",
             "channel": "Restricted [IC] channel (defaults to this channel)",
         },
         "profile": {
             "description": "Manage migrated character profiles",
             "claim": {
-                "description": "Get cleaned text from a migrated profile to post as your own",
+                "description": "Claim cleaned text from a migrated profile as your own",
                 "message_id": "ID of the migrated character-profiles thread or message",
             },
         },
     },
     "es": {
         "create": {
-            "description": "Crea un canal de rol [IC] gestionado",
+            "description": "Forja un canal de rol [IC] gestionado en las sombras",
             "name": "Nombre del nuevo canal [IC]",
             "template": "Plantilla temática del canal",
             "restricted": "Restringe la visibilidad a jugadores invitados",
@@ -92,14 +92,14 @@ _COMMAND_TEXT = {
             },
         },
         "invite": {
-            "description": "Invita a un jugador a un canal [IC] restringido",
+            "description": "Convoca a un jugador a un canal [IC] restringido",
             "user": "Miembro al que otorgar acceso",
             "channel": "Canal [IC] restringido (por defecto, este canal)",
         },
         "profile": {
             "description": "Gestiona perfiles de personaje migrados",
             "claim": {
-                "description": "Obtiene el texto limpio de un perfil migrado para publicarlo como propio",
+                "description": "Reclama el texto limpio de un perfil migrado como propio",
                 "message_id": "ID del hilo o mensaje migrado en character-profiles",
             },
         },
@@ -391,14 +391,22 @@ _HANDLER_TEXT = {
         "disabled_command": "Command '/{name}' is disabled in this server.",
         "missing_invoker": "Could not identify the invoking user.",
         "create_missing_name": "Missing required option 'name'.",
-        "create_ok": "Created {mode} [IC] channel <#{channel_id}> (template: `{template}`).",
+        "create_ok": (
+            "Sealed {mode} [IC] channel <#{channel_id}> "
+            "(template: `{template}`)."
+        ),
         "mode_public": "public",
         "mode_restricted": "restricted",
         "invite_missing_user": "Missing required option 'user'.",
         "invite_missing_channel": "Could not determine the target [IC] channel.",
-        "invite_denied": "You must be the room creator or an authorized operator to invite players to <#{channel_id}>.",
+        "invite_denied": (
+            "The shadows deny this invitation: only the room creator or an "
+            "authorized operator may invite players to <#{channel_id}>."
+        ),
         "invite_not_ic": "Channel <#{channel_id}> is not a managed [IC] text channel.",
-        "invite_ok": "Granted access to <@{user_id}> in <#{channel_id}>.",
+        "invite_ok": (
+            "The Veil grants <@{user_id}> access to <#{channel_id}>."
+        ),
         "profile_missing_message_id": "Missing required option 'message_id'.",
         "profile_invalid_message_id": (
             "Invalid message_id format: expected a numeric Discord ID."
@@ -436,14 +444,22 @@ _HANDLER_TEXT = {
         "disabled_command": "El comando '/{name}' está deshabilitado en este servidor.",
         "missing_invoker": "No se pudo identificar al usuario invocador.",
         "create_missing_name": "Falta la opción obligatoria 'name'.",
-        "create_ok": "Se creó el canal [IC] {mode} <#{channel_id}> (plantilla: `{template}`).",
+        "create_ok": (
+            "Se selló el canal [IC] {mode} <#{channel_id}> "
+            "(plantilla: `{template}`)."
+        ),
         "mode_public": "público",
         "mode_restricted": "restringido",
         "invite_missing_user": "Falta la opción obligatoria 'user'.",
         "invite_missing_channel": "No se pudo determinar el canal [IC] destino.",
-        "invite_denied": "Debes ser el creador de la sala u operador autorizado para invitar jugadores a <#{channel_id}>.",
+        "invite_denied": (
+            "Las sombras niegan esta invitación: solo el creador de la sala o un "
+            "operador autorizado puede invitar jugadores a <#{channel_id}>."
+        ),
         "invite_not_ic": "El canal <#{channel_id}> no es un canal de texto [IC] gestionado.",
-        "invite_ok": "Se otorgó acceso a <@{user_id}> en <#{channel_id}>.",
+        "invite_ok": (
+            "El Velo otorga acceso a <@{user_id}> en <#{channel_id}>."
+        ),
         "profile_missing_message_id": "Falta la opción obligatoria 'message_id'.",
         "profile_invalid_message_id": (
             "Formato de message_id inválido: se esperaba un ID numérico de Discord."
