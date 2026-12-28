@@ -34,13 +34,13 @@ pip install -e '.[daemon]'
 
 ## Documentation
 
-- [docs/ROADMAP.md](docs/ROADMAP.md) — Product vision and milestones (`v0.1.0`–`v0.5.0`).
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Product vision and milestones (`v0.1.0`–`v0.6.0`).
 - [docs/DISCORD_BOT_SETUP.md](docs/DISCORD_BOT_SETUP.md) — Official Discord Developer Portal checklist.
 - [docs/MAINTENANCE.md](docs/MAINTENANCE.md) — Reversible maintenance mode (`theVoid maintenance on|off`) and known Discord limitations.
 - [docs/REFERENCES.md](docs/REFERENCES.md) — Evaluated external Discord frameworks/bots kept for future reference.
-- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0004`).
+- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0005`).
 - [CHANGELOG.md](CHANGELOG.md) — Release history (Keep a Changelog / SemVer).
 
 ## Status
 
-`v0.1.0` released (`main` + `dev`). Next milestone: `v0.2.0` (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+`v0.3.0` released (`main` + `dev`). Next milestone: `v0.4.0` (see [docs/ROADMAP.md](docs/ROADMAP.md)).

@@ -30,7 +30,7 @@ El objetivo final es que el bot administre la estructura del servidor **a favor 
 - **Resultado:** base operativa segura y verificada para administrar servidores desde la Sala de Control antes de exponer comandos a jugadores.
 
 ### `v0.2.0` — Interacción en Vivo y Salas de Rol Bajo Demanda
-- **Estado:** Implementado en `dev` (pendiente de promoción a `main` y tag `v0.2.0`).
+- **Estado:** Completado (`2026-12-27`, promovido a `main` junto con `v0.3.0` en el tag `v0.3.0`).
 - **Alcance:**
   - Definición arquitectónica del runtime de **Slash Commands** (`ADR-0004`, daemon Gateway ligero, `enabled_commands` fail-closed, scope `applications.commands`).
   - Comandos de jugador para crear canales de rol automáticamente dentro de una categoría (`/create`) e invitar jugadores por nombre (`/invite`).
@@ -39,7 +39,7 @@ El objetivo final es que el bot administre la estructura del servidor **a favor 
 - **Resultado:** los jugadores crean y comparten sus propios ambientes de rol sin intervención manual de un administrador.
 
 ### `v0.3.0` — Reestructuración Base, Rangos de Guild y Mensajería Guiada
-- **Estado:** Implementado en `dev` (pendiente de promoción a `main` y tag `v0.3.0`).
+- **Estado:** Completado (`2026-12-27`, promovido a `main` en el tag `v0.3.0`).
 - **Alcance:**
   - Corrección de `theVoid doctor` para resolver el miembro del bot mediante `bot_user_id`.
   - Contrato arquitectónico `ADR-0005`: separación de administración (`Admin` único del dueño + bot sin `Administrator`) vs. rangos IC, visibilidad explícita por rango, mensajería guiada y resguardo de configuraciones no secretas en un repo privado externo (`theVoid-config`, cero secretos en git).

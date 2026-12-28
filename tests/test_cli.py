@@ -65,7 +65,7 @@ class VersionTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = main(["--version"])
         self.assertEqual(code, 0)
-        self.assertEqual(out.getvalue().strip(), "0.1.0")
+        self.assertEqual(out.getvalue().strip(), "0.3.0")
 
 
 class StatusTests(TempWorkspace):
