@@ -156,6 +156,7 @@ class ChannelCreationTests(unittest.TestCase):
         self.assertEqual(client.messages[0][0], "chan1")
         self.assertIn("[IC]", client.messages[0][1])
         self.assertIn("In-Character", client.messages[0][1])
+        self.assertIn("The shadows watch", client.messages[0][1])
         self.assertEqual(client.pinned, [("chan1", "msg1")])
 
     def test_ooc_channel_uses_spanish_notice_for_es_locale(self):
@@ -171,7 +172,8 @@ class ChannelCreationTests(unittest.TestCase):
         self.assertEqual(payload["topic"], "[OOC] Coordinación")
         notice = client.messages[0][1]
         self.assertIn("[OOC]", notice)
-        self.assertIn("Solo coordinación", notice)
+        self.assertIn("solo coordinación", notice)
+        self.assertIn("Guardá silencio aquí", notice)
         self.assertNotIn("Coordination only", notice)
 
     def test_restricted_channel_denies_everyone_allows_users_and_bot(self):
@@ -270,14 +272,14 @@ class ICChannelTemplateTests(unittest.TestCase):
     def test_resolve_templates_in_en_and_es(self):
         expected_context = {
             "en": {
-                "scene": "General roleplay scene",
-                "tavern": "Tavern and social meeting point",
-                "plot": "Private plot and closed scene",
+                "scene": "Open roleplay scene in the penumbra",
+                "tavern": "Tavern at the edge of the abyss",
+                "plot": "Private plot in the shadows",
             },
             "es": {
-                "scene": "Escena general de rol",
-                "tavern": "Taberna y punto de encuentro social",
-                "plot": "Trama privada y escena cerrada",
+                "scene": "Escena abierta de rol en la penumbra",
+                "tavern": "Taberna al borde del abismo",
+                "plot": "Trama privada entre las sombras",
             },
         }
         expected_restricted = {"scene": False, "tavern": False, "plot": True}
@@ -300,7 +302,7 @@ class ICChannelTemplateTests(unittest.TestCase):
         result = resolve_ic_template("scene", "en", topic="  Sala de rol  ")
         self.assertEqual(
             result["topic"],
-            "[IC] General roleplay scene — Sala de rol",
+            "[IC] Open roleplay scene in the penumbra — Sala de rol",
         )
         self.assertEqual(result["topic"].count("[IC]"), 1)
 
@@ -347,7 +349,8 @@ class TemplateChannelCreationTests(unittest.TestCase):
         )
         _, payload = client.created[0]
         self.assertEqual(
-            payload["topic"], "[IC] General roleplay scene — Sala de rol"
+            payload["topic"],
+            "[IC] Open roleplay scene in the penumbra — Sala de rol",
         )
         bot_overwrite = overwrite_for(payload["permission_overwrites"], "bot1", 1)
         self.assertIsNotNone(bot_overwrite)
@@ -369,10 +372,11 @@ class TemplateChannelCreationTests(unittest.TestCase):
             template="tavern",
         )
         _, payload = client.created[0]
-        self.assertEqual(payload["topic"], "[IC] Taberna y punto de encuentro social")
+        self.assertEqual(payload["topic"], "[IC] Taberna al borde del abismo")
         notice = client.messages[0][1]
         self.assertIn("[IC]", notice)
-        self.assertIn("Mantené el roleplay en personaje", notice)
+        self.assertIn("mantené el roleplay en personaje", notice)
+        self.assertIn("Las sombras observan", notice)
         self.assertIn("Punto de encuentro para escenas casuales", notice)
         self.assertNotIn("Open scene for shared roleplay", notice)
         self.assertEqual(client.pinned, [("chan1", "msg1")])
@@ -395,7 +399,7 @@ class TemplateChannelCreationTests(unittest.TestCase):
         bot_overwrite = overwrite_for(overwrites, "bot1", 1)
         self.assertIsNotNone(bot_overwrite)
         self.assertEqual(int(bot_overwrite["allow"]), EXPECTED_BOT_ALLOW)
-        self.assertEqual(payload["topic"], "[IC] Private plot and closed scene")
+        self.assertEqual(payload["topic"], "[IC] Private plot in the shadows")
         self.assertEqual(len(client.messages), 1)
         self.assertEqual(client.pinned, [("chan1", "msg1")])
 
@@ -660,8 +664,8 @@ class ChannelRenameMoveTests(unittest.TestCase):
 
     def test_rename_text_channel_mark_change_publishes_localized_pinned_notice(self):
         cases = [
-            ("[IC] old topic", "ooc", "[OOC] old topic", "Solo coordinación"),
-            ("[OOC] old topic", "ic", "[IC] old topic", "Mantené el roleplay"),
+            ("[IC] old topic", "ooc", "[OOC] old topic", "solo coordinación"),
+            ("[OOC] old topic", "ic", "[IC] old topic", "mantené el roleplay"),
         ]
         for initial_topic, mark, expected_topic, expected_notice in cases:
             with self.subTest(mark=mark):

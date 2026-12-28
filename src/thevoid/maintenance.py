@@ -45,25 +45,32 @@ MANAGED_CHANNEL_TYPES = frozenset(CHANNEL_TYPES.values())
 MESSAGE_CONTENT_LIMIT = 2000
 
 STATUS_TOPICS = {
-    "en": "Server status and maintenance notices",
-    "es": "Estado del servidor y avisos de mantenimiento",
+    "en": "theVoid — the eternal void: status and maintenance notices",
+    "es": "theVoid — el vacío eterno: estado y avisos de mantenimiento",
 }
 
 MAINTENANCE_NOTICES = {
     "en": {
         "on": (
-            "Maintenance mode enabled. The server is temporarily read-only: new "
-            "messages, threads and reactions are disabled until maintenance ends."
+            "The Void seals the gates. Maintenance mode enabled: the server is "
+            "temporarily read-only, and new messages, threads and reactions are "
+            "disabled until maintenance ends."
         ),
-        "off": "Maintenance mode disabled. Normal server activity is restored.",
+        "off": (
+            "The gates reopen. Maintenance mode disabled; normal server activity "
+            "is restored."
+        ),
     },
     "es": {
         "on": (
-            "Mantenimiento activado. El servidor está temporalmente en solo lectura: "
-            "los mensajes, hilos y reacciones nuevos están deshabilitados hasta que "
-            "finalice el mantenimiento."
+            "El Vacío cierra las puertas. Mantenimiento activado: el servidor está "
+            "temporalmente en solo lectura y los mensajes, hilos y reacciones "
+            "nuevos están deshabilitados hasta que finalice el mantenimiento."
         ),
-        "off": "Mantenimiento finalizado. La actividad normal del servidor fue restaurada.",
+        "off": (
+            "Las puertas vuelven a abrirse. Mantenimiento finalizado; la actividad "
+            "normal del servidor fue restaurada."
+        ),
     },
 }
 

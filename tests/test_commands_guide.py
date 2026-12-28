@@ -343,6 +343,7 @@ class SyncCommandsGuideThreadsTests(unittest.TestCase):
                     self.assertIn("Who can use it", contents["create"])
                     self.assertIn("Examples", contents["create"])
                     self.assertIn("Any member", contents["create"])
+                    self.assertIn("shadows", contents["create"].lower())
                     self.assertIn("/create name:", contents["create"])
                 else:
                     self.assertIn("Descripción", contents["create"])
@@ -350,6 +351,7 @@ class SyncCommandsGuideThreadsTests(unittest.TestCase):
                     self.assertIn("Quién puede usarlo", contents["create"])
                     self.assertIn("Ejemplos", contents["create"])
                     self.assertIn("Cualquier miembro", contents["create"])
+                    self.assertIn("sombras", contents["create"].lower())
                     self.assertIn("/create name:", contents["create"])
 
     def test_rerun_updates_starter_messages_without_duplicate_threads(self):

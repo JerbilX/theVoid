@@ -97,12 +97,12 @@ class CommandSchemaTests(unittest.TestCase):
     def test_schemas_for_en_and_es_match_canonical_surface(self):
         expected_descriptions = {
             "en": (
-                "Create a managed [IC] roleplay channel",
-                "Invite a player to a restricted [IC] channel",
+                "Create a managed [IC] roleplay channel in the shadows",
+                "Summon a player into a restricted [IC] channel",
             ),
             "es": (
-                "Crea un canal de rol [IC] gestionado",
-                "Invita a un jugador a un canal [IC] restringido",
+                "Forja un canal de rol [IC] gestionado en las sombras",
+                "Convoca a un jugador a un canal [IC] restringido",
             ),
         }
         for locale in ("en", "es"):
@@ -668,6 +668,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
         final_payload = json.loads(opener.requests[6].data.decode("utf-8"))
         self.assertIn("<#801>", final_payload["content"])
         self.assertIn("public", final_payload["content"])
+        self.assertIn("Sealed", final_payload["content"])
 
     def test_create_restricted_plot_grants_creator_and_bot_overwrites(self):
         opener = FakeUrlopen(
@@ -716,6 +717,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
         final_payload = json.loads(opener.requests[6].data.decode("utf-8"))
         self.assertIn("<#802>", final_payload["content"])
         self.assertIn("restringido", final_payload["content"])
+        self.assertIn("Se selló", final_payload["content"])
 
     def test_create_missing_name_replies_immediately_ephemeral(self):
         opener = FakeUrlopen([FakeResponse(b"")])
@@ -822,6 +824,7 @@ class SlashCommandHandlerTests(unittest.TestCase):
         final_payload = json.loads(opener.requests[5].data.decode("utf-8"))
         self.assertIn("<@555>", final_payload["content"])
         self.assertIn("<#802>", final_payload["content"])
+        self.assertIn("The Veil", final_payload["content"])
 
     def test_invite_authorized_by_manage_channels_operator(self):
         opener = FakeUrlopen(
