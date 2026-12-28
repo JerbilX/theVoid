@@ -629,6 +629,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                 username=username,
                 application_name=application_name,
                 nick=nick,
+                avatar_path=args.avatar,
             )
             ChangelogLogger(client, manifest, command="bot-profile --sync").log(
                 "bot_profile_updated",
@@ -637,7 +638,13 @@ def _dispatch(args: argparse.Namespace) -> int:
         else:
             if any(
                 value is not None
-                for value in (args.name, args.username, args.application_name, args.nick)
+                for value in (
+                    args.name,
+                    args.username,
+                    args.application_name,
+                    args.nick,
+                    args.avatar,
+                )
             ):
                 raise ConfigError(
                     "profile target values were provided without --sync; "

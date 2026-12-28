@@ -186,6 +186,48 @@ class DiscordClientTests(unittest.TestCase):
             client.unpin_message("chan1", "  ")
         self.assertEqual(opener.requests, [])
 
+    def test_modify_current_user_supports_username_and_avatar(self):
+        avatar_uri = "data:image/png;base64,iVBORw0KGgo="
+        opener = FakeUrlopen(
+            [
+                FakeResponse({"id": "bot1", "username": "new_bot"}),
+                FakeResponse({"id": "bot1", "avatar": "hash123"}),
+                FakeResponse({"id": "bot1", "username": "both_bot", "avatar": "hash456"}),
+            ]
+        )
+        client = DiscordClient("tok", urlopen=opener)
+        client.modify_current_user("new_bot")
+        client.modify_current_user(avatar=avatar_uri)
+        client.modify_current_user("both_bot", avatar=avatar_uri)
+
+        self.assertEqual(len(opener.requests), 3)
+        for req in opener.requests:
+            self.assertEqual(req.get_method(), "PATCH")
+            self.assertEqual(req.full_url, "https://discord.com/api/v10/users/@me")
+        self.assertEqual(
+            json.loads(opener.requests[0].data.decode("utf-8")),
+            {"username": "new_bot"},
+        )
+        self.assertEqual(
+            json.loads(opener.requests[1].data.decode("utf-8")),
+            {"avatar": avatar_uri},
+        )
+        self.assertEqual(
+            json.loads(opener.requests[2].data.decode("utf-8")),
+            {"username": "both_bot", "avatar": avatar_uri},
+        )
+
+    def test_modify_current_user_rejects_invalid_arguments(self):
+        opener = FakeUrlopen([])
+        client = DiscordClient("tok", urlopen=opener)
+        with self.assertRaisesRegex(ValueError, "requires username or avatar"):
+            client.modify_current_user()
+        with self.assertRaisesRegex(ValueError, "username must be a non-empty"):
+            client.modify_current_user("   ")
+        with self.assertRaisesRegex(ValueError, "data:image/"):
+            client.modify_current_user(avatar="https://example.com/a.png")
+        self.assertEqual(opener.requests, [])
+
 
 if __name__ == "__main__":
     unittest.main()

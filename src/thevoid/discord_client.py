@@ -239,10 +239,26 @@ class DiscordClient:
     def get_current_user(self) -> dict[str, Any]:
         return self.request("GET", "/users/@me")
 
-    def modify_current_user(self, username: str) -> dict[str, Any]:
-        if not username or not username.strip():
-            raise ValueError("username must be a non-empty string")
-        return self.request("PATCH", "/users/@me", payload={"username": username})
+    def modify_current_user(
+        self,
+        username: str | None = None,
+        *,
+        avatar: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if username is not None:
+            if not username.strip():
+                raise ValueError("username must be a non-empty string")
+            payload["username"] = username
+        if avatar is not None:
+            if not isinstance(avatar, str) or not avatar.startswith("data:image/"):
+                raise ValueError(
+                    "avatar must be a data:image/<mime>;base64,... Data URI string"
+                )
+            payload["avatar"] = avatar
+        if not payload:
+            raise ValueError("modify_current_user requires username or avatar")
+        return self.request("PATCH", "/users/@me", payload=payload)
 
     def get_current_application(self) -> dict[str, Any]:
         return self.request("GET", "/applications/@me")
