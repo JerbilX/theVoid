@@ -5,6 +5,7 @@ import json
 import os
 from typing import Any, Callable, Sequence
 
+from thevoid.bug_reports import ensure_bug_reports_channel
 from thevoid.changelog import ensure_changelog_channel
 from thevoid.changelog_log import ChangelogLogger
 from thevoid.channels import (
@@ -188,6 +189,26 @@ def _handle_changelog(
         print(
             f"changelog channel {result['channel_id']} "
             f"(#{result['name']}): {result['action']}"
+        )
+    return 0
+
+
+def _handle_bug_reports(
+    args: argparse.Namespace,
+    api_client: Callable[[str | None], tuple[Any, Any, Any]],
+) -> int:
+    if args.bug_reports_action != "ensure":
+        raise ConfigError("bug-reports requires an action: ensure")
+    manifest, _, client = api_client(args.manifest)
+    result = ensure_bug_reports_channel(client, manifest, dry_run=args.dry_run)
+    if args.json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        channel_ref = result["channel_id"] or "(new)"
+        extra = " (intro sent)" if result["intro_published"] else ""
+        print(
+            f"bug-reports channel {channel_ref} "
+            f"(#{result['name']}): {result['action']}{extra}"
         )
     return 0
 
