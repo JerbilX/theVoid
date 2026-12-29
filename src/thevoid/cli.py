@@ -78,6 +78,7 @@ from thevoid.slash_commands import (
 from thevoid.snapshot import build_snapshot, write_snapshot
 from thevoid.sync import SyncError, mirror_sync, run_sync
 from thevoid.cli_handlers import (
+    _handle_bug_reports,
     _handle_changelog,
     _handle_channel,
     _handle_maintenance,
@@ -705,6 +706,9 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.command == "changelog":
         return _handle_changelog(args, _api_client)
+
+    if args.command == "bug-reports":
+        return _handle_bug_reports(args, _api_client)
 
     if args.command == "channel":
         return _handle_channel(args, _api_client)

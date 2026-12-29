@@ -354,6 +354,17 @@ def register_subparsers(subparsers: Any) -> None:
     )
     changelog_ensure.add_argument("--json", action="store_true", dest="json_output")
 
+    bug_reports_parser = subparsers.add_parser(
+        "bug-reports", help="manage the always-writable #bug-reports channel"
+    )
+    bug_reports_sub = bug_reports_parser.add_subparsers(dest="bug_reports_action")
+    bug_reports_ensure = bug_reports_sub.add_parser(
+        "ensure",
+        help="create or normalize the top-level always-writable [OOC] #bug-reports channel",
+    )
+    bug_reports_ensure.add_argument("--dry-run", action="store_true")
+    bug_reports_ensure.add_argument("--json", action="store_true", dest="json_output")
+
     subparsers.add_parser("sync", help="extract [IC] messages (never fetching [OOC] channels)")
 
     commands_parser = subparsers.add_parser(

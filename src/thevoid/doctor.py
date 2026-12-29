@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from thevoid.bug_reports import audit_bug_reports_channel
 from thevoid.changelog import audit_changelog_channel
 from thevoid.channel_core import ChannelError
 from thevoid.config import Credentials, Manifest, inspect_credentials
@@ -25,6 +26,7 @@ REMEDIATION_INSTALL = f"{DOCS_SETUP} §3 Default Install Settings (install_param
 REMEDIATION_INSTALL_AUTH = f"{DOCS_SETUP} §4 Install / Re-Authorize the Bot"
 REMEDIATION_HIERARCHY = f"{DOCS_SETUP} §5 Role Hierarchy and Anti-Lockout"
 REMEDIATION_CHANGELOG = "`theVoid changelog ensure`"
+REMEDIATION_BUG_REPORTS = "`theVoid bug-reports ensure`"
 
 
 @dataclass(frozen=True)
@@ -615,6 +617,51 @@ def _check_changelog(
     )
 
 
+def _check_bug_reports(
+    report: DoctorReport,
+    manifest: Manifest,
+    client: Any,
+    *,
+    bot_user_id: str,
+) -> None:
+    if not callable(getattr(client, "get_guild_channels", None)):
+        return
+    try:
+        audit = audit_bug_reports_channel(
+            client, manifest, bot_user_id=bot_user_id
+        )
+    except (DiscordAPIError, ChannelError) as exc:
+        report.add(
+            "bug_reports_channel",
+            False,
+            f"bug-reports audit failed: {exc}",
+            REMEDIATION_BUG_REPORTS,
+        )
+        return
+    if not audit["found"]:
+        report.add(
+            "bug_reports_channel",
+            True,
+            "#bug-reports is not configured; baseline audit skipped "
+            "(run `theVoid bug-reports ensure`)",
+        )
+        return
+    issues = (
+        audit["existence_issues"] + audit["topic_issues"] + audit["overwrite_issues"]
+    )
+    report.add(
+        "bug_reports_channel",
+        audit["ok"],
+        (
+            f"channel {audit['channel_id']} (#{audit['name']}) is top-level [OOC], "
+            "always writable, and keeps bot overwrite (ADR-0001)"
+            if audit["ok"]
+            else "; ".join(issues)
+        ),
+        REMEDIATION_BUG_REPORTS,
+    )
+
+
 def run_doctor(
     manifest: Manifest,
     credentials: Credentials,
@@ -744,6 +791,13 @@ def run_doctor(
         bot_user_id=bot_user_id,
         guild=guild,
         admin_members=admin_members,
+    )
+
+    _check_bug_reports(
+        report,
+        manifest,
+        client,
+        bot_user_id=bot_user_id,
     )
 
     return report

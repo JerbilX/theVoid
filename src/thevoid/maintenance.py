@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from thevoid.bug_reports import is_bug_reports_channel
 from thevoid.channel_core import (
     CHANNEL_TYPES,
     CREATE_PRIVATE_THREADS,
@@ -589,6 +590,8 @@ def enable_maintenance(
     general_results: list[dict[str, Any]] = []
     for channel_id, channel in channels:
         if channel_id == status_id:
+            continue
+        if is_bug_reports_channel(channel):
             continue
         channel_type = _channel_type(channel, channel_id)
         if channel_type not in MANAGED_CHANNEL_TYPES:
